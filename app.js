@@ -8,7 +8,7 @@ import { ENVIO_URL } from './config.js';
 // No disco só existe o cofre cifrado: { v: 2, cab: chave embrulhada pelo PIN, d: dados cifrados }.
 // Os dados abertos (S) e a chave (cofre) ficam só na memória e são descartados ao bloquear.
 const KEY = 'dizimo.v2', KEY_ANTIGA = 'dizimo.v1', KEY_TRAVA = 'dizimo.trava';
-const blank = () => ({ config: { coletor: '', fone: '', scriptUrl: '', code: '', token: '', conf: '', acesso: '', lockMin: 5, pinCurto: false, listaEm: '', demo: false, ready: false }, dizimistas: [], missas: [], historico: [] });
+const blank = () => ({ config: { coletor: '', fone: '', scriptUrl: '', code: '', token: '', conf: '', acesso: '', lockMin: 5, pinCurto: false, listaEm: '', listaSairam: 0, demo: false, ready: false }, dizimistas: [], missas: [], historico: [] });
 const comPadroes = (s) => ({ ...blank(), ...s, config: { ...blank().config, ...s.config } });
 const lerJson = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 const antigo = () => { const s = lerJson(KEY_ANTIGA); return s?.config?.pinHash ? s : null; };
@@ -117,7 +117,7 @@ async function verAcesso() {
   } catch { ui.acessoErr = 'Sem conexão. O app tenta de novo sozinho.'; }
   ui.vendoAcesso = false;
   if (S.config.token !== token) return;
-  if (novo && novo !== S.config.acesso) { S.config.acesso = novo; await save(); if (novo === 'ativo') toast('Acesso aprovado ✓ Você já pode enviar relatórios.'); }
+  if (novo && novo !== S.config.acesso) { S.config.acesso = novo; await save(); if (novo === 'ativo') { toast('Acesso aprovado ✓ Você já pode enviar relatórios.'); ui.listaTent = 0; setTimeout(listaAuto, 500); } }
   drawAcesso(); if (ui.locked) limparMemoria();
 }
 function acessoHtml() {
@@ -132,9 +132,31 @@ function acessoHtml() {
 const acessoCfg = () => (S.config.acesso === 'ativo' ? '<span class="hint">✓ Este celular está aprovado para enviar relatórios.</span>'
   : S.config.acesso ? '' : `<span class="hint">${S.config.code ? 'Usando código manual. ' : ''}Peça a aprovação do administrador para este celular enviar relatórios.</span><button class="sec" data-a="acesso-pedir">Pedir acesso</button>`);
 function drawAcesso() { const a = $('#acesso'), b = $('#acesso-cfg'); if (a) a.innerHTML = acessoHtml(); if (b) b.innerHTML = acessoCfg(); }
-setInterval(() => { if (!document.hidden) verAcesso(); }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) verAcesso(); });
-addEventListener('online', () => verAcesso());
+/** Baixa a lista da secretaria sozinho: logo após a aprovação, ao entrar e depois a cada 6 horas de uso.
+ *  Só acrescenta e corrige nomes. Remover pessoas continua pedindo confirmação, no botão. */
+async function listaAuto() {
+  const c = S.config, velha = !c.listaEm || Date.now() - Date.parse(c.listaEm) > 6 * 3600000;
+  if (ui.locked || !cofre || c.demo || c.acesso !== 'ativo' || !velha || ui.baixando || ui.busy || Date.now() - (ui.listaTent || 0) < 300000) return;
+  const token = c.token; ui.baixando = true; ui.listaTent = Date.now(); let j = null;
+  try { j = await api({ lista: true, code: token }); } catch { ui.listaTent = Date.now() - 270000; /* sem internet: tenta de novo em 30 s */ }
+  ui.baixando = false;
+  if (!j || ui.locked || ui.busy || S.config.token !== token) return;
+  const r = j.ok ? mergeLista(S.dizimistas, j.lista) : null; if (!r) return;
+  const ficam = S.dizimistas.filter((d) => d.lista && !r.dizimistas.some((x) => x.id === d.id));
+  if (await commit(() => { S.dizimistas = [...r.dizimistas, ...ficam]; S.config.listaEm = new Date().toISOString(); S.config.listaSairam = ficam.length; })) drawLista();
+}
+// redesenha só as listas: a pessoa pode estar digitando
+function drawLista() {
+  const a = $('#results'), b = $('#dlist'), i = $('#lista-info'); if (ui.locked) return;
+  if (a) a.innerHTML = resultsHtml(); if (b) b.innerHTML = dlistHtml(achar(ui.q)); if (i) i.innerHTML = listaInfo();
+}
+const listaInfo = () => { const c = S.config; return (c.listaEm ? 'Última atualização: ' + h(new Date(c.listaEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })) + '. ' : '')
+  + (c.listaSairam ? `<b>${c.listaSairam} ${c.listaSairam === 1 ? 'pessoa saiu' : 'pessoas saíram'} da lista da secretaria.</b> Toque em Atualizar para remover deste celular.`
+    : c.acesso === 'ativo' ? 'A lista é baixada sozinha quando há internet.' : 'A lista é baixada sozinha depois que o administrador aprovar este celular.'); };
+const rotina = async () => { if (document.hidden) return; await verAcesso(); await listaAuto(); };
+setInterval(rotina, 30000);
+document.addEventListener('visibilitychange', rotina);
+addEventListener('online', rotina);
 
 /* ============ Roteamento ============ */
 const route = () => (location.hash.replace(/^#\/?/, '') || 'missa').split('/');
@@ -243,7 +265,7 @@ const avulsoHtml = (a) => `<div class="card col"><b>Pessoa fora da lista</b>
   <button class="sec" data-a="unpick">Buscar na lista</button></div>`;
 function resultsHtml() {
   const list = achar(ui.q).slice(0, 8), escrever = `<button class="sec" data-a="avulso">Não está na lista? Escrever nome ou código</button>`;
-  return escrever + (S.dizimistas.length ? '' : '<div class="card hint">A lista deste celular está vazia. Você pode lançar mesmo assim, escrevendo o nome ou o código.</div>') + list.map((d) => `<button class="card item pickbtn" data-a="pick" data-id="${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}</small></div></button>`).join('') + (S.dizimistas.length && !list.length ? '<div class="card hint">Ninguém encontrado com essa busca.</div>' : '');
+  return escrever + (S.dizimistas.length ? '' : '<div class="card hint">A lista deste celular está vazia. Você pode lançar mesmo assim, escrevendo o nome ou o código.</div>' + (S.config.acesso === 'ativo' && !S.config.demo ? '<button class="sec" data-a="lista">Baixar lista da secretaria</button>' : '')) + list.map((d) => `<button class="card item pickbtn" data-a="pick" data-id="${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}</small></div></button>`).join('') + (S.dizimistas.length && !list.length ? '<div class="card hint">Ninguém encontrado com essa busca.</div>' : '');
 }
 function viewNovo() {
   const m = openMissa(); if (!m) { location.hash = '#/missa'; return ''; }
@@ -269,7 +291,7 @@ function viewNovo() {
 function viewDizimistas() {
   const list = achar(ui.q);
   return shell('dizimistas', 'Dizimistas', `${S.dizimistas.length} cadastrados`, `<input id="busca2" type="search" placeholder="Buscar por nome ou código" value="${h(ui.q)}" data-i="busca2" aria-label="Buscar dizimista"><div id="dlist" class="col">${dlistHtml(list)}</div>
-  ${S.config.demo ? '' : `<button class="pri" data-a="lista">Atualizar lista da secretaria</button><span class="hint">${S.config.listaEm ? 'Última atualização: ' + h(new Date(S.config.listaEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })) : 'Baixa os códigos e nomes cadastrados pela secretaria. Precisa de internet e do celular aprovado.'}</span>`}
+  ${S.config.demo ? '' : `<button class="pri" data-a="lista">Atualizar lista da secretaria</button><span class="hint" id="lista-info">${listaInfo()}</span>`}
   <a class="btn" href="#/dizimista/novo">+ Novo dizimista</a><a class="btn" href="#/importar">Importar lista</a>`);
 }
 const dlistHtml = (list) => list.map((d) => `<a class="card item linkcard" href="#/dizimista/${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}${d.fone ? ' · ' + h(d.fone) : ''}</small></div></a>`).join('') || '<div class="card hint">Nenhum dizimista.</div>';
@@ -422,7 +444,7 @@ const A = {
     if (esperaTxt()) return err(esperaTxt());
     err('Abrindo…'); ui.busy++; let r;
     try { await fila; r = await abrirDados(pin); } catch (e) { console.error(e); return err('Não foi possível proteger os dados neste aparelho. Libere espaço e tente de novo. Nada foi perdido.'); } finally { ui.busy--; }
-    if (r === 'ok') { localStorage.removeItem(KEY_TRAVA); ui.locked = false; ui.msg = null; touch(); render(); return verAcesso(); }
+    if (r === 'ok') { localStorage.removeItem(KEY_TRAVA); ui.locked = false; ui.msg = null; touch(); render(); await verAcesso(); return listaAuto(); }
     if (r === 'dano') return err('Os dados deste aparelho estão danificados. Toque em "Esqueci o PIN" para recomeçar e depois restaure um backup.');
     errouPin(); const el = $('#l-pin'); if (el) { el.value = ''; el.focus(); } err(esperaTxt() || 'PIN incorreto.');
   },
@@ -503,7 +525,7 @@ const A = {
     if (!r) return toast({ codigo: 'Este celular não está liberado. Fale com o administrador.', sem_lista: 'A secretaria ainda não configurou a lista.' }[j.error] || 'A lista da secretaria está com problema. Nada foi alterado. Avise o administrador.', true);
     const aplicar = async () => {
       const f = mergeLista(S.dizimistas, j.lista);
-      if (!(await commit(() => { S.dizimistas = f.dizimistas; S.config.listaEm = new Date().toISOString(); }))) return;
+      if (!(await commit(() => { S.dizimistas = f.dizimistas; S.config.listaEm = new Date().toISOString(); S.config.listaSairam = 0; }))) return;
       render(); toast(`Lista atualizada ✓ ${j.lista.length} na lista: ${f.novos} novos, ${f.mudaram} com nome corrigido, ${f.sairam.length} removidos.${j.ignorados ? ` Atenção: ${j.ignorados} linha(s) da planilha com erro ou código repetido. Avise a secretaria.` : ''}`);
     };
     if (!r.sairam.length) return aplicar();

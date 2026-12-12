@@ -1,5 +1,5 @@
 // Cache do app para funcionar sem internet. Aumente a versão a cada publicação.
-const V = 'dizimo-v0.1.8';
+const V = 'dizimo-v0.1.9';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'lib/qr.js', 'lib/cofre.js', 'lib/logic.js', 'lib/xlsx.js', 'manifest.webmanifest', 'assets/logo.png', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/icon-180.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
