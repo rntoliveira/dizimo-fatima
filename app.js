@@ -1,18 +1,39 @@
 import { MESES, uid, parseMoney, money, splitCents, sortMeses, totals, findDuplicates, parseBackup, isoToBr, todayIso, validateDizimista, validateMissa, parseImport, fileNameFor, cleanCode, normFone, LIM } from './lib/logic.js';
 import { buildXlsx, XLSX_MIME } from './lib/xlsx.js';
 import { qrMatrix, qrSvg } from './lib/qr.js';
+import { b64, criarCofre, abrirCofre, trocarSegredo, cifrar, decifrar, fecharBackup, abrirBackup, backupCifrado, conferePinAntigo } from './lib/cofre.js';
 import { ENVIO_URL } from './config.js';
 
 /* ============ Estado e armazenamento ============ */
-const KEY = 'dizimo.v1';
-const blank = () => ({ config: { coletor: '', fone: '', scriptUrl: '', code: '', token: '', conf: '', acesso: '', lockMin: 5, pinSalt: '', pinHash: '', demo: false, ready: false }, dizimistas: [], missas: [], historico: [] });
-let S = load();
-function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.config) return { ...blank(), ...s, config: { ...blank().config, ...s.config } }; } catch { /* dados corrompidos: começa limpo */ } return blank(); }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch { toast('NÃO FOI SALVO: o aparelho recusou a gravação (memória cheia?). Libere espaço e tente de novo.', true); return false; } };
-/** Altera os dados e salva. Se não conseguir salvar, desfaz e devolve false: nunca mostrar sucesso sem ter gravado. */
-const commit = (fn) => { const antes = JSON.stringify(S); fn(); if (save()) return true; S = JSON.parse(antes); return false; };
+// No disco só existe o cofre cifrado: { v: 2, cab: chave embrulhada pelo PIN, d: dados cifrados }.
+// Os dados abertos (S) e a chave (cofre) ficam só na memória e são descartados ao bloquear.
+const KEY = 'dizimo.v2', KEY_ANTIGA = 'dizimo.v1', KEY_TRAVA = 'dizimo.trava';
+const blank = () => ({ config: { coletor: '', fone: '', scriptUrl: '', code: '', token: '', conf: '', acesso: '', lockMin: 5, pinCurto: false, demo: false, ready: false }, dizimistas: [], missas: [], historico: [] });
+const comPadroes = (s) => ({ ...blank(), ...s, config: { ...blank().config, ...s.config } });
+const lerJson = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const antigo = () => { const s = lerJson(KEY_ANTIGA); return s?.config?.pinHash ? s : null; };
+const temDados = () => localStorage.getItem(KEY) !== null || !!antigo();
+let S = blank(), cofre = null;
 
-const ui = { locked: !!S.config.pinHash, msg: null, modal: null, draft: null, q: '', fails: 0, until: 0, last: Date.now(), result: null, sending: null, installEvt: null };
+const ui = { locked: temDados(), busy: 0, msg: null, modal: null, draft: null, q: '', last: Date.now(), result: null, sending: null, installEvt: null };
+
+async function gravar() {
+  const c = cofre; if (!c) return false;
+  try {
+    const d = await cifrar(c, S);
+    if (cofre !== c) return false; // apagado ou PIN trocado no meio: não gravar por cima
+    localStorage.setItem(KEY, JSON.stringify({ v: 2, cab: c.cab, d })); return true;
+  } catch (e) { console.error(e); toast('NÃO FOI SALVO: o aparelho recusou a gravação (memória cheia?). Libere espaço e tente de novo.', true); return false; }
+}
+// Gravações em fila, uma por vez; pedidos feitos enquanto uma espera viram uma só, com os dados mais novos.
+let fila = Promise.resolve(true), proxima = null;
+const save = () => (proxima ??= (fila = fila.then(() => { proxima = null; return gravar(); })));
+/** Altera os dados e salva. Se não conseguir salvar, desfaz e devolve false: nunca mostrar sucesso sem ter gravado. */
+async function commit(fn) {
+  const antes = JSON.stringify(S); fn(); ui.busy++;
+  try { if (await save()) return true; S = JSON.parse(antes); return false; } finally { ui.busy--; }
+}
+
 const $ = (s) => document.querySelector(s);
 const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const openMissa = () => S.missas.find((m) => m.status === 'aberta');
@@ -24,18 +45,45 @@ function toast(text, bad = false) { ui.msg = { text, bad }; clearTimeout(toastTi
 const drawToast = () => { const el = $('#toast'); if (el) el.innerHTML = toastHtml(); };
 
 /* ============ PIN ============ */
-const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
-const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-async function hashPin(pin, salt) {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
-  return b64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: 150000 }, key, 256)));
+const PIN_OK = /^\d{6,12}$/, PIN_REGRA = 'O PIN precisa ter de 6 a 12 números.';
+// tentativas erradas ficam gravadas: recarregar a página não zera a espera
+const trava = () => ({ n: 0, ate: 0, ...lerJson(KEY_TRAVA) });
+function errouPin() {
+  const n = trava().n + 1, espera = n % 5 ? 0 : Math.min(30000 * 2 ** (n / 5 - 1), 15 * 60000); // 30s, 1min, 2min... até 15min
+  try { localStorage.setItem(KEY_TRAVA, JSON.stringify({ n, ate: Date.now() + espera })); } catch { /* sem espaço */ }
 }
-const newSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
-const lock = () => { if (S.config.pinHash) { ui.locked = true; ui.modal = null; render(); } };
+const esperaTxt = () => { const s = Math.ceil((trava().ate - Date.now()) / 1000); return s > 0 ? `Muitas tentativas. Aguarde ${s > 90 ? Math.ceil(s / 60) + ' minutos' : s + ' segundos'}.` : ''; };
+/** Abre o cofre. Devolve 'ok', 'pin' ou 'dano'. */
+async function abrirDados(pin) {
+  const reg = lerJson(KEY);
+  if (localStorage.getItem(KEY) !== null) {
+    if (!reg?.cab || !reg.d) return 'dano';
+    const c = await abrirCofre(pin, reg.cab); if (!c) return 'pin';
+    try { S = comPadroes(await decifrar(c, reg.d)); } catch { return 'dano'; }
+    cofre = c; localStorage.removeItem(KEY_ANTIGA); return 'ok';
+  }
+  // versão antiga, sem criptografia: cifra, confere a leitura e só então apaga a cópia aberta
+  const v1 = antigo(); if (!v1 || !(await conferePinAntigo(pin, v1.config.pinSalt, v1.config.pinHash))) return 'pin';
+  S = comPadroes(v1); delete S.config.pinSalt; delete S.config.pinHash; S.config.pinCurto = !PIN_OK.test(pin);
+  cofre = await criarCofre(pin);
+  try {
+    if (!(await save())) throw new Error('sem espaço');
+    const g = lerJson(KEY); if (JSON.stringify(await decifrar(await abrirCofre(pin, g.cab), g.d)) !== JSON.stringify(S)) throw new Error('conferência');
+  } catch (e) { cofre = null; S = blank(); localStorage.removeItem(KEY); throw e; } // a cópia antiga continua intacta
+  localStorage.removeItem(KEY_ANTIGA); return 'ok';
+}
+/** Esconde a tela na hora; tira os dados e a chave da memória assim que gravações e envios terminarem. */
+function lock() { if (!cofre || ui.locked) return; ui.locked = true; ui.modal = null; ui.msg = null; render(); return limparMemoria(); }
+async function limparMemoria() {
+  await fila;
+  if (!ui.locked || ui.sending || ui.vendoAcesso) return; // quem estiver em andamento chama de novo ao terminar
+  cofre = null; S = blank();
+}
+addEventListener('storage', (e) => { if (e.key === KEY || e.key === null) location.reload(); }); // outra aba gravou: não sobrescrever com dados velhos
 const touch = () => { ui.last = Date.now(); };
 addEventListener('pointerdown', touch); addEventListener('keydown', touch);
-setInterval(() => { if (!ui.locked && S.config.pinHash && Date.now() - ui.last > S.config.lockMin * 60000) lock(); }, 15000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.locked && S.config.pinHash && Date.now() - ui.last > S.config.lockMin * 60000) lock(); });
+setInterval(() => { if (!ui.locked && cofre && Date.now() - ui.last > S.config.lockMin * 60000) lock(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.locked && cofre && Date.now() - ui.last > S.config.lockMin * 60000) lock(); });
 
 /* ============ Acesso ao envio ============ */
 // Cada celular cria a própria chave (token) e pede aprovação. O servidor guarda só o resumo dela.
@@ -50,7 +98,7 @@ async function api(body, ms = 30000) {
 async function pedirAcesso() {
   const token = 'd1_' + b64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const conf = (await sha256(token)).slice(0, 4).toUpperCase();
-  if (commit(() => Object.assign(S.config, { token, conf, acesso: 'pedir' }))) { ui.acessoErr = ''; drawAcesso(); await verAcesso(); }
+  if (await commit(() => Object.assign(S.config, { token, conf, acesso: 'pedir' }))) { ui.acessoErr = ''; drawAcesso(); await verAcesso(); }
 }
 /** Envia o pedido ou pergunta se já foi aprovado. Só redesenha o cartão de acesso, nunca a tela toda. */
 async function verAcesso() {
@@ -69,8 +117,8 @@ async function verAcesso() {
   } catch { ui.acessoErr = 'Sem conexão. O app tenta de novo sozinho.'; }
   ui.vendoAcesso = false;
   if (S.config.token !== token) return;
-  if (novo && novo !== S.config.acesso) { S.config.acesso = novo; save(); if (novo === 'ativo') toast('Acesso aprovado ✓ Você já pode enviar relatórios.'); }
-  drawAcesso();
+  if (novo && novo !== S.config.acesso) { S.config.acesso = novo; await save(); if (novo === 'ativo') toast('Acesso aprovado ✓ Você já pode enviar relatórios.'); }
+  drawAcesso(); if (ui.locked) limparMemoria();
 }
 function acessoHtml() {
   const c = S.config, err = ui.acessoErr ? `<span class="err">${h(ui.acessoErr)}</span>` : '';
@@ -104,7 +152,7 @@ function nav(cur) {
   return `<nav class="tabs" aria-label="Principal">${it.map(([r, t, i]) => `<a href="#/${r}"${cur === r ? ' aria-current="page"' : ''}><svg aria-hidden="true" viewBox="0 0 24 24">${i}</svg>${t}${r === 'historico' && p ? `<span class="badge" aria-label="${p} pendentes">${p}</span>` : ''}</a>`).join('')}</nav>`;
 }
 const toastHtml = () => (ui.msg ? `<div class="toast${ui.msg.bad ? ' bad' : ''}" role="status">${h(ui.msg.text)}</div>` : '');
-const shell = (cur, title, sub, body) => `${header(title, sub)}<main><div id="toast">${toastHtml()}</div><div id="acesso">${acessoHtml()}</div>${S.config.demo ? '<div class="card hint">Modo demonstração: os relatórios saem como EXEMPLO. Para uso real, encerre em <a href="#/config">Ajustes</a>.</div>' : ''}${body}</main>${nav(cur)}${modalHtml()}`;
+const shell = (cur, title, sub, body) => `${header(title, sub)}<main><div id="toast">${toastHtml()}</div><div id="acesso">${acessoHtml()}</div>${S.config.pinCurto ? '<div class="card"><b>Troque o seu PIN</b><br><span class="hint">Ele tem menos de 6 números e protege pouco os dados. Troque em <a href="#/config">Ajustes</a>.</span></div>' : ''}${S.config.demo ? '<div class="card hint">Modo demonstração: os relatórios saem como EXEMPLO. Para uso real, encerre em <a href="#/config">Ajustes</a>.</div>' : ''}${body}</main>${nav(cur)}${modalHtml()}`;
 function modalHtml() {
   const m = ui.modal; if (!m) return '';
   return `<div class="overlay" data-a="modal-x"><div class="sheet" role="dialog" aria-modal="true" aria-label="${h(m.title)}"><h2>${h(m.title)}</h2>${m.html || `<p>${h(m.text)}</p>`}<button class="pri" data-a="modal-yes">${h(m.yes || 'Confirmar')}</button><button class="sec" data-a="modal-no">${h(m.no || 'Cancelar')}</button></div></div>`;
@@ -117,8 +165,9 @@ function viewSetup() {
   ${/iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? '<div class="card"><b>No iPhone, instale antes de preencher</b><br>Toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá. Se preencher aqui, terá de pedir acesso de novo no app instalado.</div>' : ''}
   <div class="col"><label for="s-nome">Seu nome (coletor)</label><input id="s-nome" maxlength="${LIM.recebidoPor}" autocomplete="name"></div>
   <div class="col"><label for="s-fone">Seu telefone com DDD</label><input id="s-fone" type="tel" inputmode="tel" maxlength="20" autocomplete="tel"></div>
-  <div class="row"><div class="col"><label for="s-pin">PIN (4 a 6 números)</label><input id="s-pin" class="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div>
-  <div class="col"><label for="s-pin2">Repita o PIN</label><input id="s-pin2" class="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></div></div>
+  <div class="row"><div class="col"><label for="s-pin">PIN (6 a 12 números)</label><input id="s-pin" class="pin" type="password" inputmode="numeric" maxlength="12" autocomplete="new-password"></div>
+  <div class="col"><label for="s-pin2">Repita o PIN</label><input id="s-pin2" class="pin" type="password" inputmode="numeric" maxlength="12" autocomplete="new-password"></div></div>
+  <p class="hint"><b>Guarde bem o PIN.</b> Ele protege os dados neste celular e não pode ser recuperado: se esquecer, só dá para apagar tudo e recomeçar. Evite datas e sequências; quanto mais longo, mais seguro.</p>
   <p class="hint">Ao começar, o administrador recebe um pedido com seu nome e telefone. Depois que ele aprovar, este celular pode enviar relatórios.</p>
   <details><summary>Opções de teste e configuração manual</summary><div class="col">
   <label class="item"><input type="checkbox" id="s-demo" class="cbx"><span class="grow">Modo demonstração: carregar 8 dizimistas fictícios, marcar o Excel como exemplo e não pedir acesso</span></label>
@@ -128,7 +177,7 @@ function viewSetup() {
 }
 function viewLock() {
   return `<div class="center"><img class="logo" src="assets/logo.png" alt="Paróquia Nossa Senhora do Rosário de Fátima"><h1>Digite o PIN</h1>
-  <input id="l-pin" class="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password" aria-label="PIN"><div id="l-err" class="err">${ui.until > Date.now() ? 'Muitas tentativas. Aguarde alguns segundos.' : ''}</div><button class="pri" data-a="unlock">Entrar</button></div>`;
+  <input id="l-pin" class="pin" type="password" inputmode="numeric" maxlength="12" autocomplete="current-password" aria-label="PIN"><div id="l-err" class="err" role="alert">${h(esperaTxt())}</div><button class="pri" data-a="unlock">Entrar</button><button class="link" data-a="wipe">Esqueci o PIN</button></div>${modalHtml()}`;
 }
 
 function stats(t) { return `<div class="stats"><div class="stat"><small>Dinheiro</small><b>${money(t.dinheiro)}</b></div><div class="stat"><small>Pix</small><b>${money(t.pix)}</b></div><div class="stat tot"><small>Total · ${t.n}</small><b>${money(t.total)}</b></div></div>`; }
@@ -253,8 +302,8 @@ function viewConfig() {
   <details><summary>Configuração manual</summary><div class="col"><label for="c-url">Outro endereço de envio (vazio = padrão)</label><input id="c-url" inputmode="url" value="${h(c.scriptUrl)}" data-i="c.scriptUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>
   <div class="col"><label for="c-code">Código de acesso manual</label><input id="c-code" value="${h(c.code)}" data-i="c.code" autocomplete="off"></div></details>
   <div class="col"><label for="c-lock">Bloquear o app após (minutos parado)</label><select id="c-lock" data-c="c.lockMin">${[1, 2, 5, 10, 30].map((v) => `<option value="${v}"${c.lockMin === v ? ' selected' : ''}>${v}</option>`).join('')}</select></div></div>
-  <div class="card col"><b>Alterar PIN</b><input id="pin-old" class="pin" type="password" inputmode="numeric" maxlength="6" placeholder="PIN atual" aria-label="PIN atual"><input id="pin-new" class="pin" type="password" inputmode="numeric" maxlength="6" placeholder="Novo PIN" aria-label="Novo PIN"><button class="sec" data-a="chpin">Alterar PIN</button></div>
-  <div class="card col"><b>Backup</b><span class="hint">O arquivo de backup guarda dizimistas e missas e não é criptografado. Guarde com cuidado.</span><button class="sec" data-a="backup">Baixar backup</button><label class="btn fileb">Restaurar backup<input type="file" accept="application/json" data-c="restore" class="sr"></label></div>
+  <div class="card col"><b>Alterar PIN</b><input id="pin-old" class="pin" type="password" inputmode="numeric" maxlength="12" placeholder="PIN atual" aria-label="PIN atual"><input id="pin-new" class="pin" type="password" inputmode="numeric" maxlength="12" placeholder="Novo PIN" aria-label="Novo PIN"><span class="hint">De 6 a 12 números. Se esquecer, os dados não podem ser recuperados.</span><button class="sec" data-a="chpin">Alterar PIN</button></div>
+  <div class="card col"><b>Backup</b><span class="hint">Guarda dizimistas e missas, protegidos por uma senha que você escolhe. É a única forma de recuperar os dados se o celular quebrar ou você esquecer o PIN. O Excel baixado ou compartilhado não tem senha.</span><button class="sec" data-a="backup">Baixar backup</button><label class="btn fileb">Restaurar backup<input type="file" accept="application/json" data-c="restore" class="sr"></label></div>
   ${c.demo ? '<div class="card col"><b>Modo demonstração ligado</b><span class="hint">Os relatórios saem marcados como EXEMPLO.</span><button class="sec" data-a="enddemo">Encerrar demonstração</button></div>' : ''}
   ${ui.installEvt ? '<button class="sec" data-a="install">Instalar na tela inicial</button>' : '<p class="hint">Para instalar: no Chrome, menu ⋮ → "Adicionar à tela inicial"; no iPhone, Compartilhar → "Adicionar à Tela de Início".</p>'}
   <button class="sec" data-a="lock">Bloquear agora</button><button class="danger" data-a="wipe">Apagar todos os dados do aparelho</button><p class="hint">Dízimo Fátima · protótipo 0.1</p>`);
@@ -275,8 +324,8 @@ function render() {
   const a = $('#app'); const focusId = document.activeElement?.id, pos = document.activeElement?.selectionStart;
   const r = route();
   let html;
-  if (!S.config.ready) html = viewSetup();
-  else if (ui.locked) html = viewLock();
+  if (ui.locked) html = viewLock();
+  else if (!S.config.ready) html = viewSetup();
   else if (r[0] === 'novo') html = viewNovo();
   else if (r[0] === 'dizimistas') html = viewDizimistas();
   else if (r[0] === 'dizimista') html = viewDizEdit(r[1] === 'novo' ? '' : r[1]);
@@ -307,8 +356,8 @@ async function sendMissa(m) {
   const body = { v: 1, code, coletor: c.coletor, filename: fileNameFor(m), xlsx: b64(bytesOf(m)), missa: { id: m.id, data: m.data, horario: m.horario, recebidoPor: m.recebidoPor, demo: isDemo(m), lancs: m.lancs.map((l) => ({ pagId: l.pagId, codigo: l.codigo, nome: l.nome, mes: l.mes, ano: l.ano, cents: l.cents, forma: l.forma, pagador: l.pagador || '', obs: l.obs || '' })) } };
   try {
     const j = await api(body, 45000);
-    if (j.error === 'codigo' && code === S.config.token) { S.config.acesso = 'recusado'; save(); drawAcesso(); return { ok: false, text: 'Este celular não está liberado para enviar. O relatório está guardado.' }; }
-    if (j.ok) { const at = byId(m.id); if (at) { at.status = 'enviada'; at.sentAt = new Date().toISOString(); save(); } return { ok: true, text: j.duplicate ? 'Este relatório já tinha sido enviado antes.' : '' }; }
+    if (j.error === 'codigo' && code === S.config.token) { S.config.acesso = 'recusado'; await save(); drawAcesso(); return { ok: false, text: 'Este celular não está liberado para enviar. O relatório está guardado.' }; }
+    if (j.ok) { const at = byId(m.id); if (at) { at.status = 'enviada'; at.sentAt = new Date().toISOString(); await save(); } return { ok: true, text: j.duplicate ? 'Este relatório já tinha sido enviado antes.' : '' }; }
     return { ok: false, text: { pendente: 'O administrador ainda não aprovou este celular. O relatório está guardado; toque em Enviar depois da aprovação.', codigo: 'Código de acesso recusado. Confira em Ajustes.', bloqueado: 'Envio bloqueado por tentativas erradas. Tente de novo em alguns minutos.', invalido: 'O relatório foi recusado por conter dados inválidos.' }[j.error] || 'O envio falhou. Tente de novo.' };
   } catch { return { ok: false, text: 'Sem conexão com o envio. O relatório está guardado; toque em Enviar quando houver internet.' }; }
 }
@@ -319,6 +368,7 @@ async function enviar(m) {
   ui.sending = m.id; ui.result = null; const naTela = () => ['fim', 'historico'].includes(route()[0]); if (naTela()) render();
   let r; try { r = await sendMissa(m); } catch (e) { console.error(e); r = { ok: false, text: 'O envio falhou. Tente de novo.' }; }
   ui.sending = null; ui.result = { ...r, id: m.id };
+  if (ui.locked) return limparMemoria();
   if (naTela() && !ui.modal) render();
   if (!(route()[0] === 'fim' && route()[1] === m.id)) toast(r.ok ? 'Relatório enviado à secretaria ✓' : r.text, !r.ok);
 }
@@ -330,11 +380,13 @@ const A = {
     const nome = val('s-nome').trim(), fone = val('s-fone').trim(), manual = cleanCode(val('s-code')), demo = $('#s-demo').checked, p1 = val('s-pin'), p2 = val('s-pin2'), err = (t) => { $('#s-err').textContent = t; };
     if (nome.length < 2) return err('Informe seu nome.');
     if (!normFone(fone) && !manual && !demo) return err('Informe seu telefone com DDD.');
-    if (!/^\d{4,6}$/.test(p1)) return err('O PIN precisa ter de 4 a 6 números.');
+    if (!PIN_OK.test(p1)) return err(PIN_REGRA);
     if (p1 !== p2) return err('Os dois PINs não são iguais.');
-    const c = S.config; c.coletor = nome; c.pinSalt = newSalt(); c.pinHash = await hashPin(p1, c.pinSalt); c.scriptUrl = val('s-url').trim(); c.fone = fone; c.code = manual; c.demo = demo; c.ready = true;
+    const c = S.config; c.coletor = nome; c.scriptUrl = val('s-url').trim(); c.fone = fone; c.code = manual; c.demo = demo; c.ready = true;
     if (c.demo && !S.dizimistas.length) S.dizimistas = SAMPLE.map(([codigo, n, fone]) => ({ id: uid(), codigo, nome: n, fone }));
-    if (!save()) { c.ready = false; return err('Não foi possível salvar neste aparelho. Libere espaço ou saia da navegação anônima.'); }
+    ui.busy++; let gravou = false;
+    try { cofre = await criarCofre(p1); gravou = await save(); } finally { ui.busy--; }
+    if (!gravou) { cofre = null; S = blank(); return err('Não foi possível salvar neste aparelho. Libere espaço ou saia da navegação anônima.'); }
     navigator.storage?.persist?.().catch(() => {}); // pede ao navegador para não apagar os dados sozinho
     ui.locked = false; touch(); location.hash = '#/missa'; render();
     if (!manual && !demo) await pedirAcesso();
@@ -353,25 +405,28 @@ const A = {
     cv.toBlob(async (b) => download(new Uint8Array(await b.arrayBuffer()), 'QR app dizimo.png', 'image/png'), 'image/png');
   },
   async unlock() {
-    if (ui.until > Date.now()) return render();
-    const pin = val('l-pin');
-    if (pin && (await hashPin(pin, S.config.pinSalt)) === S.config.pinHash) { ui.locked = false; ui.fails = 0; touch(); return render(); }
-    if (++ui.fails >= 5) { ui.until = Date.now() + 30000; ui.fails = 0; }
-    render(); $('#l-err').textContent = ui.until > Date.now() ? 'Muitas tentativas. Aguarde 30 segundos.' : 'PIN incorreto.';
+    const err = (t) => { const el = $('#l-err'); if (el) el.textContent = t; }, pin = val('l-pin');
+    if (ui.busy || !pin) return;
+    if (esperaTxt()) return err(esperaTxt());
+    err('Abrindo…'); ui.busy++; let r;
+    try { await fila; r = await abrirDados(pin); } catch (e) { console.error(e); return err('Não foi possível proteger os dados neste aparelho. Libere espaço e tente de novo. Nada foi perdido.'); } finally { ui.busy--; }
+    if (r === 'ok') { localStorage.removeItem(KEY_TRAVA); ui.locked = false; ui.msg = null; touch(); render(); return verAcesso(); }
+    if (r === 'dano') return err('Os dados deste aparelho estão danificados. Toque em "Esqueci o PIN" para recomeçar e depois restaure um backup.');
+    errouPin(); const el = $('#l-pin'); if (el) { el.value = ''; el.focus(); } err(esperaTxt() || 'PIN incorreto.');
   },
   lock,
-  start() {
+  async start() {
     const data = val('n-data'), hora = val('n-hora'), rec = val('n-rec').trim();
     if (!data || !hora || !rec) return ($('#n-err').textContent = 'Preencha data, horário e quem está recebendo.');
-    if (commit(() => S.missas.push({ id: uid(), data, horario: hora, recebidoPor: rec, status: 'aberta', lancs: [], createdAt: new Date().toISOString() }))) render();
+    if (await commit(() => S.missas.push({ id: uid(), data, horario: hora, recebidoPor: rec, status: 'aberta', lancs: [], createdAt: new Date().toISOString() }))) render();
   },
-  cancelmissa() { confirmBox({ title: 'Descartar esta missa?', text: 'Todos os lançamentos desta missa serão apagados.', yes: 'Descartar', no: 'Voltar', run() { commit(() => { S.missas = S.missas.filter((m) => m.status !== 'aberta'); }); } }); },
-  delpag(t) { confirmBox({ title: 'Excluir pagamento?', text: 'O pagamento (e todas as suas parcelas) sairá da lista da missa.', yes: 'Excluir', run() { commit(() => { const m = openMissa(); m.lancs = m.lancs.filter((l) => l.pagId !== t.dataset.id); }); } }); },
+  cancelmissa() { confirmBox({ title: 'Descartar esta missa?', text: 'Todos os lançamentos desta missa serão apagados.', yes: 'Descartar', no: 'Voltar', run: () => commit(() => { S.missas = S.missas.filter((m) => m.status !== 'aberta'); }) }); },
+  delpag(t) { confirmBox({ title: 'Excluir pagamento?', text: 'O pagamento (e todas as suas parcelas) sairá da lista da missa.', yes: 'Excluir', run: () => commit(() => { const m = openMissa(); m.lancs = m.lancs.filter((l) => l.pagId !== t.dataset.id); }) }); },
   finish() {
     const m = openMissa(), erro = validateMissa(m); if (erro) return toast(erro, true);
     const tt = totals(m.lancs);
-    confirmBox({ title: 'Finalizar a missa?', html: `<p>${tt.n} ${tt.n === 1 ? 'pagamento' : 'pagamentos'} · <b>${money(tt.total)}</b><br>Dinheiro ${money(tt.dinheiro)} · Pix ${money(tt.pix)}</p><p class="hint">Depois de finalizar, a lista não pode mais ser alterada. O relatório será enviado à secretaria.</p>`, yes: 'Finalizar e enviar', run() {
-      if (!commit(() => Object.assign(m, { status: 'pendente', demo: !!S.config.demo, closedAt: new Date().toISOString() }))) return;
+    confirmBox({ title: 'Finalizar a missa?', html: `<p>${tt.n} ${tt.n === 1 ? 'pagamento' : 'pagamentos'} · <b>${money(tt.total)}</b><br>Dinheiro ${money(tt.dinheiro)} · Pix ${money(tt.pix)}</p><p class="hint">Depois de finalizar, a lista não pode mais ser alterada. O relatório será enviado à secretaria.</p>`, yes: 'Finalizar e enviar', async run() {
+      if (!(await commit(() => Object.assign(m, { status: 'pendente', demo: !!S.config.demo, closedAt: new Date().toISOString() })))) return;
       location.hash = '#/fim/' + m.id; enviar(m); // não espera: a tela mostra "Enviando…"
     } });
   },
@@ -379,7 +434,7 @@ const A = {
   dl(t) { const m = byId(t.dataset.id); download(bytesOf(m), fileNameFor(m), XLSX_MIME); },
   share(t) { return shareMissa(byId(t.dataset.id)); },
   purge(t) { confirmBox({ title: 'Apagar do aparelho?', text: 'Este relatório já foi enviado e será removido deste celular. Fica só o registro de quais meses cada código já pagou, sem valores, para avisar de mês repetido.', yes: 'Apagar', run() {
-    commit(() => {
+    return commit(() => {
       const m = byId(t.dataset.id);
       if (!isDemo(m)) S.historico.push(...m.lancs.map((l) => ({ dizimistaId: l.dizimistaId, codigo: l.codigo, mes: l.mes, ano: l.ano, data: m.data })));
       S.missas = S.missas.filter((x) => x !== m);
@@ -402,9 +457,9 @@ const A = {
     if (!c.ok) return err('Confira os valores de cada mês: a soma precisa ser igual ao total.');
     const diz = S.dizimistas.find((x) => x.id === d.dizId);
     const dups = findDuplicates(S.missas.filter((x) => S.config.demo || !x.demo), d.dizId, d.ano, c.meses, m.id, diz.codigo, S.historico);
-    const lancar = () => {
+    const lancar = async () => {
       const n = Math.max(0, ...S.missas.flatMap((x) => x.lancs).map((l) => Number(String(l.pagId).slice(1)) || 0)) + 1, pagId = 'P' + String(n).padStart(3, '0');
-      const ok = commit(() => { for (const p of c.parcels) m.lancs.push({ id: uid(), pagId, dizimistaId: diz.id, codigo: diz.codigo, nome: diz.nome, mes: p.mes, ano: d.ano, cents: p.cents, forma: d.forma, pagador: d.forma === 'Pix' ? d.pagador.trim() : '', obs: d.obs.trim() }); });
+      const ok = await commit(() => { for (const p of c.parcels) m.lancs.push({ id: uid(), pagId, dizimistaId: diz.id, codigo: diz.codigo, nome: diz.nome, mes: p.mes, ano: d.ano, cents: p.cents, forma: d.forma, pagador: d.forma === 'Pix' ? d.pagador.trim() : '', obs: d.obs.trim() }); });
       if (!ok) return; // não gravou: o lançamento continua preenchido na tela
       ui.draft = null; location.hash = '#/missa'; toast(`Lançado: ${diz.nome} · ${money(c.total)}`);
     };
@@ -412,19 +467,19 @@ const A = {
       const txt = dups.map((x) => `${x.mes}/${x.ano}${x.mesma ? ' (nesta missa)' : ` (missa de ${isoToBr(x.data)})`}`).join(', ');
       return confirmBox({ title: 'Mês já lançado', text: `${diz.nome} já tem lançamento em: ${txt}. Lançar mesmo assim?`, yes: 'Lançar mesmo assim', no: 'Voltar', run: lancar });
     }
-    lancar();
+    return lancar();
   },
   /* dizimistas */
-  savediz(t) {
+  async savediz(t) {
     const d = { nome: val('d-nome').trim(), codigo: val('d-cod').trim(), fone: val('d-fone').trim() }, id = t.dataset.id, e = validateDizimista(d, S.dizimistas, id);
     if (e) return ($('#d-err').textContent = e);
-    if (!commit(() => { if (id) Object.assign(S.dizimistas.find((x) => x.id === id), d); else S.dizimistas.push({ id: uid(), ...d }); })) return;
+    if (!(await commit(() => { if (id) Object.assign(S.dizimistas.find((x) => x.id === id), d); else S.dizimistas.push({ id: uid(), ...d }); }))) return;
     location.hash = '#/dizimistas';
   },
-  deldiz(t) { confirmBox({ title: 'Excluir dizimista?', text: 'Lançamentos antigos continuam nos relatórios.', yes: 'Excluir', run() { if (commit(() => { S.dizimistas = S.dizimistas.filter((x) => x.id !== t.dataset.id); })) location.hash = '#/dizimistas'; } }); },
-  import() {
+  deldiz(t) { confirmBox({ title: 'Excluir dizimista?', text: 'Lançamentos antigos continuam nos relatórios.', yes: 'Excluir', async run() { if (await commit(() => { S.dizimistas = S.dizimistas.filter((x) => x.id !== t.dataset.id); })) location.hash = '#/dizimistas'; } }); },
+  async import() {
     const rows = parseImport(val('imp')); if (!rows.length) return ($('#imp-err').textContent = 'Nenhuma linha válida. Use: código;nome;telefone');
-    let add = 0; if (!commit(() => { for (const r of rows) { if (validateDizimista(r, S.dizimistas, '')) continue; S.dizimistas.push({ id: uid(), ...r }); add++; } })) return;
+    let add = 0; if (!(await commit(() => { for (const r of rows) { if (validateDizimista(r, S.dizimistas, '')) continue; S.dizimistas.push({ id: uid(), ...r }); add++; } }))) return;
     toast(`${add} dizimistas importados, ${rows.length - add} ignorados.`); location.hash = '#/dizimistas';
   },
   /* ajustes */
@@ -438,31 +493,49 @@ const A = {
     } catch { toast('Não consegui falar com o endereço. Confira o link e a internet.', true); }
   },
   async chpin() {
-    const o = val('pin-old'), n = val('pin-new'); if (!/^\d{4,6}$/.test(n)) return toast('O novo PIN precisa ter de 4 a 6 números.', true);
-    if ((await hashPin(o, S.config.pinSalt)) !== S.config.pinHash) return toast('PIN atual incorreto.', true);
-    S.config.pinSalt = newSalt(); S.config.pinHash = await hashPin(n, S.config.pinSalt); if (save()) { render(); toast('PIN alterado ✓'); }
+    const o = val('pin-old'), n = val('pin-new'); if (!PIN_OK.test(n)) return toast(PIN_REGRA, true);
+    if (esperaTxt()) return toast(esperaTxt(), true);
+    ui.busy++; toast('Alterando…');
+    try {
+      await fila; const anterior = cofre, novo = await trocarSegredo(o, n, anterior.cab);
+      if (!novo) { errouPin(); return toast('PIN atual incorreto.', true); }
+      const curto = S.config.pinCurto; cofre = novo; S.config.pinCurto = false;
+      if (!(await save())) { cofre = anterior; S.config.pinCurto = curto; return; }
+    } finally { ui.busy--; }
+    localStorage.removeItem(KEY_TRAVA); render(); toast('PIN alterado ✓ Use o novo a partir de agora.');
   },
-  backup() { download(JSON.stringify({ app: 'dizimo', v: 1, at: new Date().toISOString(), dizimistas: S.dizimistas, missas: S.missas, historico: S.historico }), `Backup dizimo ${todayIso()}.json`, 'application/json'); },
+  backup() {
+    confirmBox({ title: 'Senha do backup', html: `<p>Escolha uma senha com 8 ou mais letras e números, diferente do PIN. Sem ela, <b>ninguém consegue abrir o backup</b>, nem o administrador.</p><label for="bk1">Senha</label><input id="bk1" type="password" autocomplete="new-password"><label for="bk2">Repita a senha</label><input id="bk2" type="password" autocomplete="new-password">`, yes: 'Baixar backup', async run() {
+      const s1 = val('bk1'), s2 = val('bk2');
+      if (s1.length < 8 || s1 !== s2) { toast(s1.length < 8 ? 'A senha do backup precisa ter 8 ou mais caracteres.' : 'As duas senhas não são iguais.', true); return A.backup(); }
+      toast('Protegendo o backup…');
+      download(await fecharBackup(s1, { app: 'dizimo', v: 1, at: new Date().toISOString(), dizimistas: S.dizimistas, missas: S.missas, historico: S.historico }), `Backup dizimo ${todayIso()}.json`, 'application/json');
+      toast('Backup baixado ✓ Guarde a senha em lugar seguro.');
+    } });
+  },
   enddemo() {
-    confirmBox({ title: 'Encerrar demonstração?', text: 'Os dizimistas fictícios serão removidos e as próximas missas serão reais. Missas já finalizadas continuam como exemplo.' + (openMissa() ? ' Atenção: a missa aberta passa a ser real. Se ela for um teste, volte e descarte-a antes.' : ''), yes: 'Encerrar demonstração', no: 'Voltar', run() {
-      if (!commit(() => {
+    confirmBox({ title: 'Encerrar demonstração?', text: 'Os dizimistas fictícios serão removidos e as próximas missas serão reais. Missas já finalizadas continuam como exemplo.' + (openMissa() ? ' Atenção: a missa aberta passa a ser real. Se ela for um teste, volte e descarte-a antes.' : ''), yes: 'Encerrar demonstração', no: 'Voltar', async run() {
+      if (!(await commit(() => {
         for (const m of S.missas) if (m.status !== 'aberta') m.demo ??= true;
         S.dizimistas = S.dizimistas.filter((d) => !SAMPLE.some(([codigo, nome]) => d.codigo === codigo && d.nome === nome));
         S.config.demo = false;
-      })) return;
+      }))) return;
       ui.draft = null; toast('Demonstração encerrada ✓');
     } });
   },
   install() { ui.installEvt?.prompt(); },
-  wipe() { confirmBox({ title: 'Apagar tudo?', text: 'Remove dizimistas, missas, PIN e configurações deste aparelho. Missas pendentes serão perdidas.', yes: 'Apagar tudo', run() { localStorage.removeItem(KEY); S = blank(); ui.locked = false; location.hash = '#/missa'; } }); },
+  wipe() { confirmBox({ title: 'Apagar tudo?', text: `${ui.locked ? 'Sem o PIN, os dados não podem ser recuperados. A saída é apagar tudo e recomeçar; depois você pode restaurar um backup. ' : ''}Remove dizimistas, missas, PIN e configurações deste aparelho. Missas ainda não enviadas serão perdidas, e será preciso pedir acesso de novo.`, yes: 'Apagar tudo', async run() {
+    cofre = null; await fila; for (const k of [KEY, KEY_ANTIGA, KEY_TRAVA]) localStorage.removeItem(k);
+    S = blank(); ui.draft = null; ui.locked = false; location.hash = '#/missa';
+  } }); },
   'modal-x'(t, e) { if (e.target === t) ui.modal = null, render(); }, 'modal-no'() { ui.modal = null; render(); },
-  async 'modal-yes'() { const m = ui.modal; ui.modal = null; await m.run?.(); render(); },
+  async 'modal-yes'() { const m = ui.modal; if (!m) return; ui.modal = null; await m.run?.(); render(); },
 };
 const SAMPLE = [['03/404', 'Maria A. Souza', '(65) 99999-0001'], ['05/112', 'José C. Lima', '(65) 99999-0002'], ['02/087', 'Teresa B. Alves', '(65) 99999-0003'], ['07/230', 'Paulo R. Ramos', '(65) 99999-0004'], ['01/015', 'Ana Paula Ferreira', '(65) 99999-0005'], ['04/178', 'Carlos E. Nogueira', '(65) 99999-0006'], ['06/301', 'Helena M. Duarte', '(65) 99999-0007'], ['08/056', 'Antônio J. Barros', '(65) 99999-0008']];
 
 const NO_REDRAW = new Set(['setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
 document.addEventListener('click', async (e) => {
-  const t = e.target.closest('[data-a]'); const a = t?.dataset.a; if (!A[a]) return;
+  const t = e.target.closest('[data-a]'); const a = t?.dataset.a; if (!A[a] || ui.busy) return; // ocupado gravando: ignora toque repetido
   try { await A[a](t, e); } catch (err) { console.error(err); toast('Algo deu errado. Tente de novo.', true); return; }
   if (!NO_REDRAW.has(a)) render();
 });
@@ -484,16 +557,23 @@ document.addEventListener('change', async (e) => {
   else if (k === 'c.lockMin') { S.config.lockMin = Number(t.value); save(); }
   else if (k === 'restore') {
     const file = t.files[0]; if (!file) return;
-    const b = parseBackup(await file.text().catch(() => '')); t.value = '';
-    if (!b) return toast('Arquivo de backup inválido. Nada foi alterado.', true);
-    const aberta = openMissa(), pend = pendentes();
-    confirmBox({ title: 'Substituir os dados deste aparelho?', html: `<p>O backup tem <b>${b.dizimistas.length}</b> dizimistas e <b>${b.missas.length}</b> missas.<br>Hoje o aparelho tem <b>${S.dizimistas.length}</b> dizimistas e <b>${S.missas.length}</b> missas, que serão apagados.</p>${aberta ? `<p class="err">Há uma missa aberta com ${totals(aberta.lancs).n} pagamento(s). Ela será perdida.</p>` : ''}${pend ? `<p class="err">Há ${pend} relatório(s) ainda não enviados. Eles serão perdidos.</p>` : ''}`, yes: 'Substituir tudo', run() {
-      if (commit(() => Object.assign(S, b))) { ui.draft = null; toast('Backup restaurado ✓'); }
+    const texto = await file.text().catch(() => ''); t.value = '';
+    if (!backupCifrado(texto)) return confirmaRestauro(parseBackup(texto)); // backup antigo, sem senha
+    confirmBox({ title: 'Senha do backup', html: '<label for="bk">Digite a senha usada ao criar o backup</label><input id="bk" type="password" autocomplete="off">', yes: 'Abrir', async run() {
+      const senha = val('bk'); toast('Abrindo…');
+      const j = await abrirBackup(senha, texto); if (!j) return toast('Senha incorreta ou arquivo danificado. Nada foi alterado.', true);
+      ui.msg = null; confirmaRestauro(parseBackup(JSON.stringify(j)));
     } });
   }
 });
+function confirmaRestauro(b) {
+    if (!b) return toast('Arquivo de backup inválido. Nada foi alterado.', true);
+    const aberta = openMissa(), pend = pendentes();
+    confirmBox({ title: 'Substituir os dados deste aparelho?', html: `<p>O backup tem <b>${b.dizimistas.length}</b> dizimistas e <b>${b.missas.length}</b> missas.<br>Hoje o aparelho tem <b>${S.dizimistas.length}</b> dizimistas e <b>${S.missas.length}</b> missas, que serão apagados.</p>${aberta ? `<p class="err">Há uma missa aberta com ${totals(aberta.lancs).n} pagamento(s). Ela será perdida.</p>` : ''}${pend ? `<p class="err">Há ${pend} relatório(s) ainda não enviados. Eles serão perdidos.</p>` : ''}`, yes: 'Substituir tudo', async run() {
+      if (await commit(() => Object.assign(S, b))) { ui.draft = null; toast('Backup restaurado ✓'); }
+    } });
+}
 
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.installEvt = e; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
-verAcesso();
