@@ -1,4 +1,4 @@
-import { MESES, uid, parseMoney, money, splitCents, sortMeses, totals, findDuplicates, parseBackup, isoToBr, todayIso, validateDizimista, validateMissa, parseImport, mergeLista, fileNameFor, cleanCode, normFone, LIM } from './lib/logic.js';
+import { MESES, uid, parseMoney, money, splitCents, sortMeses, totals, findDuplicates, exibe, semAcento, validateAvulso, parseBackup, isoToBr, todayIso, validateDizimista, validateMissa, parseImport, mergeLista, fileNameFor, cleanCode, normFone, LIM } from './lib/logic.js';
 import { buildXlsx, XLSX_MIME } from './lib/xlsx.js';
 import { qrMatrix, qrSvg } from './lib/qr.js';
 import { b64, criarCofre, abrirCofre, trocarSegredo, cifrar, decifrar, fecharBackup, abrirBackup, backupCifrado, conferePinAntigo } from './lib/cofre.js';
@@ -195,8 +195,8 @@ function viewMissa() {
   }
   const t = totals(m.lancs);
   const list = groups(m).map((g) => {
-    const f = g[0], tot = g.reduce((s, l) => s + l.cents, 0);
-    return `<div class="card item"><div class="grow"><b>${h(f.nome)}</b><small>${h(f.codigo)} · ${g.map((l) => `${h(l.mes)}/${l.ano} ${money(l.cents)}`).join(' · ')}</small>${f.pagador ? `<small>Pix enviado por ${h(f.pagador)}</small>` : ''}${f.obs ? `<small>${h(f.obs)}</small>` : ''}</div>
+    const f = { ...g[0], ...exibe(g[0]) }, tot = g.reduce((s, l) => s + l.cents, 0);
+    return `<div class="card item"><div class="grow"><b>${h(f.nome)}</b><small>${h(f.codigo)} · ${g.map((l) => `${h(l.mes)}/${l.ano} ${money(l.cents)}`).join(' · ')}</small>${f.pagador ? `<small>Pix enviado por ${h(f.pagador)}</small>` : ''}${f.obs ? `<small>${h(f.obs)}</small>` : ''}${f.conferir ? '<span class="tag warn">Conferir cadastro</span>' : ''}</div>
     <div class="col end"><b>${money(tot)}</b><span class="tag">${h(f.forma)}</span><button class="danger" data-a="delpag" data-id="${h(f.pagId)}" aria-label="Excluir pagamento de ${h(f.nome)}">Excluir</button></div></div>`;
   }).join('');
   return shell('missa', 'Missa de hoje', `Dízimos recebidos · ${isoToBr(m.data)}`, `<div class="card"><div class="col"><div class="row"><div class="col"><label for="m-data">Data da missa</label><input id="m-data" type="date" value="${h(m.data)}" data-i="m.data"></div><div class="col"><label for="m-hora">Horário</label><input id="m-hora" type="time" value="${h(m.horario)}" data-i="m.horario"></div></div><div class="col"><label for="m-rec">Recebido por</label><input id="m-rec" maxlength="${LIM.recebidoPor}" value="${h(m.recebidoPor)}" data-i="m.recebidoPor"></div></div></div>
@@ -205,7 +205,7 @@ function viewMissa() {
 }
 
 /* ---- lançamento ---- */
-const newDraft = () => ({ dizId: null, ano: new Date().getFullYear(), meses: [], total: '', forma: 'Dinheiro', pagador: '', obs: '', adjust: false, parcels: {} });
+const newDraft = () => ({ dizId: null, avulso: null, ano: new Date().getFullYear(), meses: [], total: '', forma: 'Dinheiro', pagador: '', obs: '', adjust: false, parcels: {} });
 function calc(d) {
   const meses = sortMeses(d.meses), total = parseMoney(d.total);
   if (!meses.length || total === null || total <= 0) return { meses, total, parcels: [], ok: false, soma: 0 };
@@ -228,11 +228,22 @@ function previewHtml(d) {
   const chk = d.adjust ? `<div id="sum" class="${c.ok ? 'hint' : 'err'}">${sumText(c)}</div>` : '';
   return `<div class="lbl">${c.meses.length > 1 ? `Divisão em ${c.meses.length} meses` : 'Lançamento'}</div>${rows}${resto}${chk}${c.meses.length > 1 ? `<button class="sec" data-a="adjust">${d.adjust ? 'Voltar à divisão igual' : 'Ajustar valores de cada mês'}</button>` : ''}`;
 }
+const achar = (busca) => { const q = semAcento(busca); return S.dizimistas.filter((d) => !q || semAcento(d.nome).includes(q) || semAcento(d.codigo).includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')); };
+const porCodigo = (codigo) => (codigo ? S.dizimistas.find((x) => semAcento(x.codigo) === semAcento(codigo)) : null);
+/** Enquanto escreve: se o código (ou o nome inteiro) já está na lista, oferece o cadastro. */
+function dicaAvulso() {
+  const a = ui.draft.avulso, d = porCodigo(a.codigo) || (a.nome.trim() ? S.dizimistas.find((x) => semAcento(x.nome) === semAcento(a.nome)) : null);
+  return d ? `<div class="card item"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)} · já está na lista</small></div><button class="sec" data-a="pick" data-id="${h(d.id)}">Usar</button></div>` : '';
+}
+const avulsoHtml = (a) => `<div class="card col"><b>Pessoa fora da lista</b>
+  <label for="av-nome">Nome</label><input id="av-nome" maxlength="${LIM.nome}" value="${h(a.nome)}" data-i="av.nome" autocomplete="off">
+  <label for="av-cod">Código (se tiver)</label><input id="av-cod" maxlength="20" value="${h(a.codigo)}" data-i="av.codigo" autocomplete="off" placeholder="03/404">
+  <div id="av-dica">${dicaAvulso()}</div>
+  <span class="hint"><b>Ficha nova, ainda sem código:</b> escreva só o nome.<br><b>Só tem o código:</b> deixe o nome em branco e escreva uma observação.<br>A secretaria recebe o pagamento marcado para conferir o cadastro.</span>
+  <button class="sec" data-a="unpick">Buscar na lista</button></div>`;
 function resultsHtml() {
-  const q = ui.q.trim().toLowerCase();
-  const list = S.dizimistas.filter((d) => !q || d.nome.toLowerCase().includes(q) || d.codigo.toLowerCase().includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).slice(0, 8);
-  if (!S.dizimistas.length) return `<div class="card hint">Nenhum dizimista cadastrado. <a href="#/dizimista/novo">Cadastrar agora</a></div>`;
-  return list.map((d) => `<button class="card item pickbtn" data-a="pick" data-id="${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}</small></div></button>`).join('') || `<div class="card hint">Ninguém encontrado. <a href="#/dizimista/novo">Cadastrar novo</a></div>`;
+  const list = achar(ui.q).slice(0, 8), escrever = `<button class="sec" data-a="avulso">Não está na lista? Escrever nome ou código</button>`;
+  return escrever + (S.dizimistas.length ? '' : '<div class="card hint">A lista deste celular está vazia. Você pode lançar mesmo assim, escrevendo o nome ou o código.</div>') + list.map((d) => `<button class="card item pickbtn" data-a="pick" data-id="${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}</small></div></button>`).join('') + (S.dizimistas.length && !list.length ? '<div class="card hint">Ninguém encontrado com essa busca.</div>' : '');
 }
 function viewNovo() {
   const m = openMissa(); if (!m) { location.hash = '#/missa'; return ''; }
@@ -240,6 +251,7 @@ function viewNovo() {
   const anos = [...new Set([new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1, d.ano])].sort();
   const sel = diz
     ? `<div class="card item"><div class="grow"><b>${h(diz.nome)}</b><small>Código ${h(diz.codigo)}${diz.fone ? ' · ' + h(diz.fone) : ''}</small></div><button class="sec" data-a="unpick">Trocar</button></div>`
+    : d.avulso ? avulsoHtml(d.avulso)
     : `<div class="col"><label for="busca">Dizimista (nome ou código)</label><input id="busca" type="search" value="${h(ui.q)}" data-i="busca" autocomplete="off"><div id="results" class="col">${resultsHtml()}</div></div>`;
   return shell('missa', 'Lançar dízimo', `Missa ${isoToBr(m.data)} · ${m.horario || '--:--'}`, `${sel}
   <div class="col"><label for="ano">Ano de referência</label><select id="ano" data-c="ano">${anos.map((a) => `<option${a === d.ano ? ' selected' : ''}>${a}</option>`).join('')}</select></div>
@@ -255,8 +267,7 @@ function viewNovo() {
 
 /* ---- dizimistas ---- */
 function viewDizimistas() {
-  const q = ui.q.trim().toLowerCase();
-  const list = S.dizimistas.filter((d) => !q || d.nome.toLowerCase().includes(q) || d.codigo.toLowerCase().includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const list = achar(ui.q);
   return shell('dizimistas', 'Dizimistas', `${S.dizimistas.length} cadastrados`, `<input id="busca2" type="search" placeholder="Buscar por nome ou código" value="${h(ui.q)}" data-i="busca2" aria-label="Buscar dizimista"><div id="dlist" class="col">${dlistHtml(list)}</div>
   ${S.config.demo ? '' : `<button class="pri" data-a="lista">Atualizar lista da secretaria</button><span class="hint">${S.config.listaEm ? 'Última atualização: ' + h(new Date(S.config.listaEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })) : 'Baixa os códigos e nomes cadastrados pela secretaria. Precisa de internet e do celular aprovado.'}</span>`}
   <a class="btn" href="#/dizimista/novo">+ Novo dizimista</a><a class="btn" href="#/importar">Importar lista</a>`);
@@ -354,7 +365,7 @@ async function sendMissa(m) {
   const c = S.config, code = codigoAtual(), url = urlEnvio();
   if (!url || !code) return { ok: false, text: 'Este celular ainda não pediu acesso para enviar. Peça em Ajustes, ou compartilhe o Excel.' };
   if (!/^https:\/\/script\.google\.com\//.test(url)) return { ok: false, text: 'O endereço de envio precisa começar com https://script.google.com/' };
-  const body = { v: 1, code, coletor: c.coletor, filename: fileNameFor(m), xlsx: b64(bytesOf(m)), missa: { id: m.id, data: m.data, horario: m.horario, recebidoPor: m.recebidoPor, demo: isDemo(m), lancs: m.lancs.map((l) => ({ pagId: l.pagId, codigo: l.codigo, nome: l.nome, mes: l.mes, ano: l.ano, cents: l.cents, forma: l.forma, pagador: l.pagador || '', obs: l.obs || '' })) } };
+  const body = { v: 1, code, coletor: c.coletor, filename: fileNameFor(m), xlsx: b64(bytesOf(m)), missa: { id: m.id, data: m.data, horario: m.horario, recebidoPor: m.recebidoPor, demo: isDemo(m), lancs: m.lancs.map((l) => ({ pagId: l.pagId, ...exibe(l), conferir: !!l.conferir, mes: l.mes, ano: l.ano, cents: l.cents, forma: l.forma, pagador: l.pagador || '', obs: l.obs || '' })) } };
   try {
     const j = await api(body, 45000);
     if (j.error === 'codigo' && code === S.config.token) { S.config.acesso = 'recusado'; await save(); drawAcesso(); return { ok: false, text: 'Este celular não está liberado para enviar. O relatório está guardado.' }; }
@@ -442,7 +453,8 @@ const A = {
     });
   } }); },
   /* lançamento */
-  pick(t) { ui.draft.dizId = t.dataset.id; ui.q = ''; render(); }, unpick() { ui.draft.dizId = null; render(); },
+  pick(t) { ui.draft.dizId = t.dataset.id; ui.draft.avulso = null; ui.q = ''; render(); }, unpick() { ui.draft.dizId = null; ui.draft.avulso = null; render(); },
+  avulso() { const q = ui.q.trim(), cod = /\d/.test(q); ui.draft.avulso = { nome: cod ? '' : q, codigo: cod ? q : '' }; ui.q = ''; render(); $(cod ? '#av-cod' : '#av-nome')?.focus(); },
   mes(t) { const d = ui.draft, m = t.dataset.m; d.meses = d.meses.includes(m) ? d.meses.filter((x) => x !== m) : [...d.meses, m]; d.adjust = false; d.parcels = {}; render(); },
   quick(t) { ui.draft.total = String(t.dataset.v); ui.draft.adjust = false; render(); },
   forma(t) { ui.draft.forma = t.dataset.f; render(); },
@@ -450,25 +462,36 @@ const A = {
   cancelnovo() { ui.draft = null; },
   savel() {
     const m = openMissa(), d = ui.draft, c = calc(d), err = (t) => { $('#sv-err').textContent = t; };
-    if (!d.dizId) return err('Escolha o dizimista.');
+    let diz = S.dizimistas.find((x) => x.id === d.dizId), outro = null;
+    if (!diz && !d.avulso) return err('Escolha o dizimista ou toque em "Não está na lista?".');
+    if (!diz) {
+      const nome = d.avulso.nome.replace(/\s+/g, ' ').trim(), codigo = d.avulso.codigo.trim(), da = porCodigo(codigo);
+      if (da && (!nome || semAcento(da.nome) === semAcento(nome))) diz = da; // é a pessoa da lista
+      else { const e = validateAvulso(nome, codigo, d.obs); if (e) return err(e); diz = { id: uid(), nome, codigo, avulso: true }; outro = da; }
+    }
+    const conferir = !!diz.avulso || (!!S.config.listaEm && !diz.lista);
     if (!c.meses.length) return err('Escolha pelo menos um mês.');
     if (c.total === null || c.total <= 0) return err('Informe o valor total (ex.: 100 ou 100,50).');
     if (c.fora) return err(`Confira os valores: ${FORA}.`);
     if (m.lancs.length + c.parcels.length > LIM.lancs) return err(`Limite de ${LIM.lancs} lançamentos por missa. Finalize esta e abra outra.`);
     if (!c.ok) return err('Confira os valores de cada mês: a soma precisa ser igual ao total.');
-    const diz = S.dizimistas.find((x) => x.id === d.dizId);
-    const dups = findDuplicates(S.missas.filter((x) => S.config.demo || !x.demo), d.dizId, d.ano, c.meses, m.id, diz.codigo, S.historico);
+    const quem = exibe(diz).nome;
+    const dups = findDuplicates(S.missas.filter((x) => S.config.demo || !x.demo), diz.id, d.ano, c.meses, m.id, diz.codigo, S.historico, diz.nome);
     const lancar = async () => {
       const n = Math.max(0, ...S.missas.flatMap((x) => x.lancs).map((l) => Number(String(l.pagId).slice(1)) || 0)) + 1, pagId = 'P' + String(n).padStart(3, '0');
-      const ok = await commit(() => { for (const p of c.parcels) m.lancs.push({ id: uid(), pagId, dizimistaId: diz.id, codigo: diz.codigo, nome: diz.nome, mes: p.mes, ano: d.ano, cents: p.cents, forma: d.forma, pagador: d.forma === 'Pix' ? d.pagador.trim() : '', obs: d.obs.trim() }); });
+      const ok = await commit(() => { for (const p of c.parcels) m.lancs.push({ id: uid(), pagId, dizimistaId: diz.id, codigo: diz.codigo, nome: diz.nome, mes: p.mes, ano: d.ano, cents: p.cents, forma: d.forma, pagador: d.forma === 'Pix' ? d.pagador.trim() : '', obs: d.obs.trim(), conferir }); });
       if (!ok) return; // não gravou: o lançamento continua preenchido na tela
-      ui.draft = null; location.hash = '#/missa'; toast(`Lançado: ${diz.nome} · ${money(c.total)}`);
+      ui.draft = null; location.hash = '#/missa'; toast(`Lançado: ${quem}${diz.avulso && !diz.nome ? ' · código ' + diz.codigo : ''} · ${money(c.total)}`);
     };
-    if (dups.length) {
+    const seguir = () => {
+     if (dups.length) {
       const txt = dups.map((x) => `${x.mes}/${x.ano}${x.mesma ? ' (nesta missa)' : ` (missa de ${isoToBr(x.data)})`}`).join(', ');
-      return confirmBox({ title: 'Mês já lançado', text: `${diz.nome} já tem lançamento em: ${txt}. Lançar mesmo assim?`, yes: 'Lançar mesmo assim', no: 'Voltar', run: lancar });
-    }
-    return lancar();
+      return confirmBox({ title: 'Mês já lançado', text: `${quem}${diz.codigo ? ` (${diz.codigo})` : ''} já tem lançamento em: ${txt}. Lançar mesmo assim?`, yes: 'Lançar mesmo assim', no: 'Voltar', run: lancar });
+     }
+     return lancar();
+    };
+    if (outro) return confirmBox({ title: 'Código de outra pessoa', text: `Na lista, o código ${outro.codigo} é de ${outro.nome}, mas você escreveu ${diz.nome}. Confira o código. Se estiver certo, lance assim mesmo: a secretaria vai conferir.`, yes: 'Lançar assim mesmo', no: 'Voltar e corrigir', run: seguir });
+    return seguir();
   },
   /* dizimistas */
   async lista() {
@@ -550,7 +573,7 @@ const A = {
 };
 const SAMPLE = [['03/404', 'Maria A. Souza', '(65) 99999-0001'], ['05/112', 'José C. Lima', '(65) 99999-0002'], ['02/087', 'Teresa B. Alves', '(65) 99999-0003'], ['07/230', 'Paulo R. Ramos', '(65) 99999-0004'], ['01/015', 'Ana Paula Ferreira', '(65) 99999-0005'], ['04/178', 'Carlos E. Nogueira', '(65) 99999-0006'], ['06/301', 'Helena M. Duarte', '(65) 99999-0007'], ['08/056', 'Antônio J. Barros', '(65) 99999-0008']];
 
-const NO_REDRAW = new Set(['lista', 'setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
+const NO_REDRAW = new Set(['lista', 'avulso', 'setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-a]'); const a = t?.dataset.a; if (!A[a] || ui.busy) return; // ocupado gravando: ignora toque repetido
   try { await A[a](t, e); } catch (err) { console.error(err); toast('Algo deu errado. Tente de novo.', true); return; }
@@ -562,7 +585,8 @@ const setPath = (path, v) => { const [a, b] = path.split('.'); if (a === 'm') { 
 document.addEventListener('input', (e) => {
   const t = e.target.closest('[data-i]'); if (!t) return; const k = t.dataset.i;
   if (k === 'busca') { ui.q = t.value; $('#results').innerHTML = resultsHtml(); }
-  else if (k === 'busca2') { ui.q = t.value; const q = t.value.trim().toLowerCase(); $('#dlist').innerHTML = dlistHtml(S.dizimistas.filter((d) => !q || d.nome.toLowerCase().includes(q) || d.codigo.toLowerCase().includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))); }
+  else if (k === 'busca2') { ui.q = t.value; $('#dlist').innerHTML = dlistHtml(achar(ui.q)); }
+  else if (k === 'av.nome' || k === 'av.codigo') { ui.draft.avulso[k.slice(3)] = t.value; $('#av-dica').innerHTML = dicaAvulso(); }
   else if (k === 'total') { ui.draft.total = t.value; ui.draft.adjust = false; ui.draft.parcels = {}; $('#preview').innerHTML = previewHtml(ui.draft); }
   else if (k === 'pagador' || k === 'obs') ui.draft[k] = t.value;
   else if (k === 'parcel') { ui.draft.parcels[t.dataset.mes] = t.value; const c = calc(ui.draft), box = $('#sum'); if (box && ui.draft.adjust) box.className = c.ok ? 'hint' : 'err'; if (box && ui.draft.adjust) box.textContent = sumText(c); }
