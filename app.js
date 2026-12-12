@@ -1,4 +1,4 @@
-import { MESES, uid, parseMoney, money, splitCents, sortMeses, totals, findDuplicates, parseBackup, isoToBr, todayIso, validateDizimista, validateMissa, parseImport, fileNameFor, cleanCode, normFone, LIM } from './lib/logic.js';
+import { MESES, uid, parseMoney, money, splitCents, sortMeses, totals, findDuplicates, parseBackup, isoToBr, todayIso, validateDizimista, validateMissa, parseImport, mergeLista, fileNameFor, cleanCode, normFone, LIM } from './lib/logic.js';
 import { buildXlsx, XLSX_MIME } from './lib/xlsx.js';
 import { qrMatrix, qrSvg } from './lib/qr.js';
 import { b64, criarCofre, abrirCofre, trocarSegredo, cifrar, decifrar, fecharBackup, abrirBackup, backupCifrado, conferePinAntigo } from './lib/cofre.js';
@@ -8,7 +8,7 @@ import { ENVIO_URL } from './config.js';
 // No disco só existe o cofre cifrado: { v: 2, cab: chave embrulhada pelo PIN, d: dados cifrados }.
 // Os dados abertos (S) e a chave (cofre) ficam só na memória e são descartados ao bloquear.
 const KEY = 'dizimo.v2', KEY_ANTIGA = 'dizimo.v1', KEY_TRAVA = 'dizimo.trava';
-const blank = () => ({ config: { coletor: '', fone: '', scriptUrl: '', code: '', token: '', conf: '', acesso: '', lockMin: 5, pinCurto: false, demo: false, ready: false }, dizimistas: [], missas: [], historico: [] });
+const blank = () => ({ config: { coletor: '', fone: '', scriptUrl: '', code: '', token: '', conf: '', acesso: '', lockMin: 5, pinCurto: false, listaEm: '', demo: false, ready: false }, dizimistas: [], missas: [], historico: [] });
 const comPadroes = (s) => ({ ...blank(), ...s, config: { ...blank().config, ...s.config } });
 const lerJson = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 const antigo = () => { const s = lerJson(KEY_ANTIGA); return s?.config?.pinHash ? s : null; };
@@ -258,12 +258,13 @@ function viewDizimistas() {
   const q = ui.q.trim().toLowerCase();
   const list = S.dizimistas.filter((d) => !q || d.nome.toLowerCase().includes(q) || d.codigo.toLowerCase().includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   return shell('dizimistas', 'Dizimistas', `${S.dizimistas.length} cadastrados`, `<input id="busca2" type="search" placeholder="Buscar por nome ou código" value="${h(ui.q)}" data-i="busca2" aria-label="Buscar dizimista"><div id="dlist" class="col">${dlistHtml(list)}</div>
+  ${S.config.demo ? '' : `<button class="pri" data-a="lista">Atualizar lista da secretaria</button><span class="hint">${S.config.listaEm ? 'Última atualização: ' + h(new Date(S.config.listaEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })) : 'Baixa os códigos e nomes cadastrados pela secretaria. Precisa de internet e do celular aprovado.'}</span>`}
   <a class="btn" href="#/dizimista/novo">+ Novo dizimista</a><a class="btn" href="#/importar">Importar lista</a>`);
 }
 const dlistHtml = (list) => list.map((d) => `<a class="card item linkcard" href="#/dizimista/${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}${d.fone ? ' · ' + h(d.fone) : ''}</small></div></a>`).join('') || '<div class="card hint">Nenhum dizimista.</div>';
 function viewDizEdit(id) {
   const d = S.dizimistas.find((x) => x.id === id) || { id: '', nome: '', codigo: '', fone: '' };
-  return shell('dizimistas', d.id ? 'Editar dizimista' : 'Novo dizimista', '', `<div class="col"><label for="d-nome">Nome completo</label><input id="d-nome" maxlength="${LIM.nome}" value="${h(d.nome)}"></div>
+  return shell('dizimistas', d.id ? 'Editar dizimista' : 'Novo dizimista', '', `${d.lista ? '<p class="hint">Este cadastro vem da lista da secretaria. Para corrigir o nome ou o código de vez, avise a secretaria: a próxima atualização traz de volta o que estiver lá.</p>' : ''}<div class="col"><label for="d-nome">Nome completo</label><input id="d-nome" maxlength="${LIM.nome}" value="${h(d.nome)}"></div>
   <div class="col"><label for="d-cod">Código (como na carteirinha, ex.: 03/404)</label><input id="d-cod" value="${h(d.codigo)}"></div>
   <div class="col"><label for="d-fone">Telefone</label><input id="d-fone" inputmode="tel" value="${h(d.fone)}"></div><div id="d-err" class="err"></div>
   <button class="pri" data-a="savediz" data-id="${h(d.id)}">Salvar</button>${d.id ? `<button class="danger" data-a="deldiz" data-id="${h(d.id)}">Excluir dizimista</button>` : ''}<a class="btn" href="#/dizimistas">Voltar</a>`);
@@ -470,6 +471,22 @@ const A = {
     return lancar();
   },
   /* dizimistas */
+  async lista() {
+    if (S.config.acesso !== 'ativo') return toast('Este celular ainda não foi aprovado pelo administrador. Veja em Ajustes.', true);
+    const token = S.config.token; let j; ui.busy++; toast('Baixando a lista…');
+    try { j = await api({ lista: true, code: token }); } catch { return toast('Não consegui baixar a lista. Confira a internet. Nada foi alterado.', true); } finally { ui.busy--; }
+    if (ui.locked || S.config.token !== token) return; // bloqueou enquanto baixava
+    const r = j.ok ? mergeLista(S.dizimistas, j.lista) : null;
+    if (!r) return toast({ codigo: 'Este celular não está liberado. Fale com o administrador.', sem_lista: 'A secretaria ainda não configurou a lista.' }[j.error] || 'A lista da secretaria está com problema. Nada foi alterado. Avise o administrador.', true);
+    const aplicar = async () => {
+      const f = mergeLista(S.dizimistas, j.lista);
+      if (!(await commit(() => { S.dizimistas = f.dizimistas; S.config.listaEm = new Date().toISOString(); }))) return;
+      render(); toast(`Lista atualizada ✓ ${j.lista.length} na lista: ${f.novos} novos, ${f.mudaram} com nome corrigido, ${f.sairam.length} removidos.${j.ignorados ? ` Atenção: ${j.ignorados} linha(s) da planilha com erro ou código repetido. Avise a secretaria.` : ''}`);
+    };
+    if (!r.sairam.length) return aplicar();
+    ui.msg = null; const n = r.sairam.length;
+    confirmBox({ title: 'Remover dizimistas?', text: `${n} ${n === 1 ? 'pessoa não está mais' : 'pessoas não estão mais'} na lista da secretaria e ${n === 1 ? 'sairá' : 'sairão'} deste celular: ${r.sairam.slice(0, 5).join(', ')}${n > 5 ? '…' : ''}. Os lançamentos já feitos continuam.`, yes: 'Atualizar', no: 'Voltar', run: aplicar });
+  },
   async savediz(t) {
     const d = { nome: val('d-nome').trim(), codigo: val('d-cod').trim(), fone: val('d-fone').trim() }, id = t.dataset.id, e = validateDizimista(d, S.dizimistas, id);
     if (e) return ($('#d-err').textContent = e);
@@ -533,7 +550,7 @@ const A = {
 };
 const SAMPLE = [['03/404', 'Maria A. Souza', '(65) 99999-0001'], ['05/112', 'José C. Lima', '(65) 99999-0002'], ['02/087', 'Teresa B. Alves', '(65) 99999-0003'], ['07/230', 'Paulo R. Ramos', '(65) 99999-0004'], ['01/015', 'Ana Paula Ferreira', '(65) 99999-0005'], ['04/178', 'Carlos E. Nogueira', '(65) 99999-0006'], ['06/301', 'Helena M. Duarte', '(65) 99999-0007'], ['08/056', 'Antônio J. Barros', '(65) 99999-0008']];
 
-const NO_REDRAW = new Set(['setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
+const NO_REDRAW = new Set(['lista', 'setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-a]'); const a = t?.dataset.a; if (!A[a] || ui.busy) return; // ocupado gravando: ignora toque repetido
   try { await A[a](t, e); } catch (err) { console.error(err); toast('Algo deu errado. Tente de novo.', true); return; }
