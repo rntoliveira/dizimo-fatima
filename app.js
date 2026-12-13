@@ -40,7 +40,7 @@ const openMissa = () => S.missas.find((m) => m.status === 'aberta');
 const pendentes = () => S.missas.filter((m) => m.status === 'pendente').length;
 const byId = (id) => S.missas.find((m) => m.id === id);
 let toastTimer;
-function toast(text, bad = false) { ui.msg = { text, bad }; clearTimeout(toastTimer); toastTimer = setTimeout(() => { ui.msg = null; drawToast(); }, 6000); drawToast(); }
+function toast(text, bad = false) { ui.msg = { text, bad }; clearTimeout(toastTimer); toastTimer = setTimeout(() => { ui.msg = null; drawToast(); }, bad ? 8000 : 4000); drawToast(); }
 // só o aviso é redesenhado: redesenhar a tela apagaria o que a pessoa está digitando
 const drawToast = () => { const el = $('#toast'); if (el) el.innerHTML = toastHtml(); };
 
@@ -187,8 +187,8 @@ function viewSetup() {
   ${/iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? '<div class="card"><b>No iPhone, instale antes de preencher</b><br>Toque em Compartilhar → "Adicionar à Tela de Início" e abra o app por lá. Se preencher aqui, terá de pedir acesso de novo no app instalado.</div>' : ''}
   <div class="col"><label for="s-nome">Seu nome (coletor)</label><input id="s-nome" maxlength="${LIM.recebidoPor}" autocomplete="name"></div>
   <div class="col"><label for="s-fone">Seu telefone com DDD</label><input id="s-fone" type="tel" inputmode="tel" maxlength="20" autocomplete="tel"></div>
-  <div class="row"><div class="col"><label for="s-pin">PIN (6 a 12 números)</label><input id="s-pin" class="pin" type="password" inputmode="numeric" maxlength="12" autocomplete="new-password"></div>
-  <div class="col"><label for="s-pin2">Repita o PIN</label><input id="s-pin2" class="pin" type="password" inputmode="numeric" maxlength="12" autocomplete="new-password"></div></div>
+  <div class="row"><div class="col"><label for="s-pin">PIN (6 a 12 números)</label><input id="s-pin" class="pin oculto" type="text" inputmode="numeric" maxlength="12" autocomplete="off" spellcheck="false"></div>
+  <div class="col"><label for="s-pin2">Repita o PIN</label><input id="s-pin2" class="pin oculto" type="text" inputmode="numeric" maxlength="12" autocomplete="off" spellcheck="false"></div></div>
   <p class="hint"><b>Guarde bem o PIN.</b> Ele protege os dados neste celular e não pode ser recuperado: se esquecer, só dá para apagar tudo e recomeçar. Evite datas e sequências; quanto mais longo, mais seguro.</p>
   <p class="hint">Ao começar, o administrador recebe um pedido com seu nome e telefone. Depois que ele aprovar, este celular pode enviar relatórios.</p>
   <details><summary>Opções de teste e configuração manual</summary><div class="col">
@@ -199,7 +199,7 @@ function viewSetup() {
 }
 function viewLock() {
   return `<div class="center"><img class="logo" src="assets/logo.png" alt="Paróquia Nossa Senhora do Rosário de Fátima"><h1>Digite o PIN</h1>
-  <input id="l-pin" class="pin" type="password" inputmode="numeric" maxlength="12" autocomplete="current-password" aria-label="PIN"><div id="l-err" class="err" role="alert">${h(esperaTxt())}</div><button class="pri" data-a="unlock">Entrar</button><button class="link" data-a="wipe">Esqueci o PIN</button></div>${modalHtml()}`;
+  <input id="l-pin" class="pin oculto" type="text" inputmode="numeric" maxlength="12" aria-label="PIN" autocomplete="off" spellcheck="false"><div id="l-err" class="err" role="alert">${h(esperaTxt())}</div><button class="pri" data-a="unlock">Entrar</button><button class="link" data-a="wipe">Esqueci o PIN</button></div>${modalHtml()}`;
 }
 
 function stats(t) { return `<div class="stats"><div class="stat"><small>Dinheiro</small><b>${money(t.dinheiro)}</b></div><div class="stat"><small>Pix</small><b>${money(t.pix)}</b></div><div class="stat tot"><small>Total · ${t.n}</small><b>${money(t.total)}</b></div></div>`; }
@@ -221,7 +221,7 @@ function viewMissa() {
     return `<div class="card item"><div class="grow"><b>${h(f.nome)}</b><small>${h(f.codigo)} · ${g.map((l) => `${h(l.mes)}/${l.ano} ${money(l.cents)}`).join(' · ')}</small>${f.pagador ? `<small>Pix enviado por ${h(f.pagador)}</small>` : ''}${f.obs ? `<small>${h(f.obs)}</small>` : ''}${f.conferir ? '<span class="tag warn">Conferir cadastro</span>' : ''}</div>
     <div class="col end"><b>${money(tot)}</b><span class="tag">${h(f.forma)}</span><button class="danger" data-a="delpag" data-id="${h(f.pagId)}" aria-label="Excluir pagamento de ${h(f.nome)}">Excluir</button></div></div>`;
   }).join('');
-  return shell('missa', 'Missa de hoje', `Dízimos recebidos · ${isoToBr(m.data)}`, `<div class="card"><div class="col"><div class="row"><div class="col"><label for="m-data">Data da missa</label><input id="m-data" type="date" value="${h(m.data)}" data-i="m.data"></div><div class="col"><label for="m-hora">Horário</label><input id="m-hora" type="time" value="${h(m.horario)}" data-i="m.horario"></div></div><div class="col"><label for="m-rec">Recebido por</label><input id="m-rec" maxlength="${LIM.recebidoPor}" value="${h(m.recebidoPor)}" data-i="m.recebidoPor"></div></div></div>
+  return shell('missa', 'Missa de hoje', `Dízimos recebidos · ${isoToBr(m.data)}`, `<details${m.data && m.horario && m.recebidoPor.trim() ? '' : ' open'}><summary><span>${isoToBr(m.data)} · ${h(m.horario)}<br><small>Recebido por ${h(m.recebidoPor)}</small></span><span class="alt">Alterar</span></summary><div class="col"><div class="row"><div class="col"><label for="m-data">Data da missa</label><input id="m-data" type="date" value="${h(m.data)}" data-i="m.data"></div><div class="col"><label for="m-hora">Horário</label><input id="m-hora" type="time" value="${h(m.horario)}" data-i="m.horario"></div></div><div class="col"><label for="m-rec">Recebido por</label><input id="m-rec" maxlength="${LIM.recebidoPor}" value="${h(m.recebidoPor)}" data-i="m.recebidoPor"></div></div></details>
     ${stats(t)}<a class="btn go" href="#/novo">+ Lançar dízimo</a><div class="lbl">Lançamentos da missa</div>${list || '<div class="card hint">Nenhum lançamento ainda. Toque em "+ Lançar dízimo" para começar.</div>'}
     <button class="pri" data-a="finish"${m.lancs.length ? '' : ' disabled'}>Finalizar missa</button><button class="danger" data-a="cancelmissa">Descartar esta missa</button>`);
 }
@@ -264,8 +264,8 @@ const avulsoHtml = (a) => `<div class="card col"><b>Pessoa fora da lista</b>
   <span class="hint"><b>Ficha nova, ainda sem código:</b> escreva só o nome.<br><b>Só tem o código:</b> deixe o nome em branco e escreva uma observação.<br>A secretaria recebe o pagamento marcado para conferir o cadastro.</span>
   <button class="sec" data-a="unpick">Buscar na lista</button></div>`;
 function resultsHtml() {
-  const list = achar(ui.q).slice(0, 8), escrever = `<button class="sec" data-a="avulso">Não está na lista? Escrever nome ou código</button>`;
-  return escrever + (S.dizimistas.length ? '' : '<div class="card hint">A lista deste celular está vazia. Você pode lançar mesmo assim, escrevendo o nome ou o código.</div>' + (S.config.acesso === 'ativo' && !S.config.demo ? '<button class="sec" data-a="lista">Baixar lista da secretaria</button>' : '')) + list.map((d) => `<button class="card item pickbtn" data-a="pick" data-id="${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}</small></div></button>`).join('') + (S.dizimistas.length && !list.length ? '<div class="card hint">Ninguém encontrado com essa busca.</div>' : '');
+  const q = ui.q.trim(), list = q ? achar(q).slice(0, 6) : [], escrever = `<button class="sec" data-a="avulso">Não está na lista? Escrever</button>`;
+  return (S.dizimistas.length ? '' : '<div class="card hint">A lista deste celular está vazia. Você pode lançar mesmo assim, escrevendo o nome ou o código.</div>' + (S.config.acesso === 'ativo' && !S.config.demo ? '<button class="sec" data-a="lista">Baixar lista da secretaria</button>' : '')) + list.map((d) => `<button class="card item pickbtn" data-a="pick" data-id="${h(d.id)}"><div class="grow"><b>${h(d.nome)}</b><small>Código ${h(d.codigo)}</small></div></button>`).join('') + (q && S.dizimistas.length && !list.length ? '<div class="card hint">Ninguém encontrado com essa busca.</div>' : '') + escrever;
 }
 function viewNovo() {
   const m = openMissa(); if (!m) { location.hash = '#/missa'; return ''; }
@@ -274,7 +274,7 @@ function viewNovo() {
   const sel = diz
     ? `<div class="card item"><div class="grow"><b>${h(diz.nome)}</b><small>Código ${h(diz.codigo)}${diz.fone ? ' · ' + h(diz.fone) : ''}</small></div><button class="sec" data-a="unpick">Trocar</button></div>`
     : d.avulso ? avulsoHtml(d.avulso)
-    : `<div class="col"><label for="busca">Dizimista (nome ou código)</label><input id="busca" type="search" value="${h(ui.q)}" data-i="busca" autocomplete="off"><div id="results" class="col">${resultsHtml()}</div></div>`;
+    : `<div class="col"><label for="busca">Dizimista (nome ou código)</label><input id="busca" type="search" placeholder="Digite para buscar" value="${h(ui.q)}" data-i="busca" autocomplete="off"><div id="results" class="col">${resultsHtml()}</div></div>`;
   return shell('missa', 'Lançar dízimo', `Missa ${isoToBr(m.data)} · ${m.horario || '--:--'}`, `${sel}
   <div class="col"><label for="ano">Ano de referência</label><select id="ano" data-c="ano">${anos.map((a) => `<option${a === d.ano ? ' selected' : ''}>${a}</option>`).join('')}</select></div>
   <div class="col"><span class="lbl" id="mes-l">Mês de referência (toque em um ou mais)</span><div class="chips" role="group" aria-labelledby="mes-l">${MESES.map((x) => `<button class="chip" aria-pressed="${d.meses.includes(x)}" data-a="mes" data-m="${h(x)}">${h(x)}</button>`).join('')}</div></div>
@@ -336,7 +336,7 @@ function viewConfig() {
   <details><summary>Configuração manual</summary><div class="col"><label for="c-url">Outro endereço de envio (vazio = padrão)</label><input id="c-url" inputmode="url" value="${h(c.scriptUrl)}" data-i="c.scriptUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>
   <div class="col"><label for="c-code">Código de acesso manual</label><input id="c-code" value="${h(c.code)}" data-i="c.code" autocomplete="off"></div></details>
   <div class="col"><label for="c-lock">Bloquear o app após (minutos parado)</label><select id="c-lock" data-c="c.lockMin">${[1, 2, 5, 10, 30].map((v) => `<option value="${v}"${c.lockMin === v ? ' selected' : ''}>${v}</option>`).join('')}</select></div></div>
-  <div class="card col"><b>Alterar PIN</b><input id="pin-old" class="pin" type="password" inputmode="numeric" maxlength="12" placeholder="PIN atual" aria-label="PIN atual"><input id="pin-new" class="pin" type="password" inputmode="numeric" maxlength="12" placeholder="Novo PIN" aria-label="Novo PIN"><span class="hint">De 6 a 12 números. Se esquecer, os dados não podem ser recuperados.</span><button class="sec" data-a="chpin">Alterar PIN</button></div>
+  <div class="card col"><b>Alterar PIN</b><input id="pin-old" class="pin oculto" type="text" inputmode="numeric" maxlength="12" placeholder="PIN atual" aria-label="PIN atual" autocomplete="off" spellcheck="false"><input id="pin-new" class="pin oculto" type="text" inputmode="numeric" maxlength="12" placeholder="Novo PIN" aria-label="Novo PIN" autocomplete="off" spellcheck="false"><span class="hint">De 6 a 12 números. Se esquecer, os dados não podem ser recuperados.</span><button class="sec" data-a="chpin">Alterar PIN</button></div>
   <div class="card col"><b>Backup</b><span class="hint">Guarda dizimistas e missas, protegidos por uma senha que você escolhe. É a única forma de recuperar os dados se o celular quebrar ou você esquecer o PIN. O Excel baixado ou compartilhado não tem senha.</span><button class="sec" data-a="backup">Baixar backup</button><label class="btn fileb">Restaurar backup<input type="file" accept="application/json" data-c="restore" class="sr"></label></div>
   ${c.demo ? '<div class="card col"><b>Modo demonstração ligado</b><span class="hint">Os relatórios saem marcados como EXEMPLO.</span><button class="sec" data-a="enddemo">Encerrar demonstração</button></div>' : ''}
   ${ui.installEvt ? '<button class="sec" data-a="install">Instalar na tela inicial</button>' : '<p class="hint">Para instalar: no Chrome, menu ⋮ → "Adicionar à tela inicial"; no iPhone, Compartilhar → "Adicionar à Tela de Início".</p>'}
@@ -370,6 +370,10 @@ function render() {
   else if (r[0] === 'convite') html = viewConvite();
   else html = viewMissa();
   a.innerHTML = html;
+  for (const el of a.querySelectorAll('input:not([type=checkbox]):not([type=file])')) { // tecla do teclado do celular: "OK"/"Buscar"; sem menu de sugestões
+    el.enterKeyHint = el.id === 'l-pin' ? 'go' : el.type === 'search' ? 'search' : 'done';
+    if (!el.autocomplete && el.id !== 's-nome' && el.id !== 's-fone') el.autocomplete = 'off';
+  }
   if (focusId && ['busca', 'busca2', 'total', 'pagador'].includes(focusId)) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* tipo sem seleção */ } } }
 }
 
@@ -597,10 +601,21 @@ const SAMPLE = [['03/404', 'Maria A. Souza', '(65) 99999-0001'], ['05/112', 'Jos
 
 const NO_REDRAW = new Set(['lista', 'avulso', 'setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
 document.addEventListener('click', async (e) => {
+  if (digitando() && !e.target.closest('input,textarea,label')) document.activeElement.blur(); // tocou fora do campo: fecha o teclado
   const t = e.target.closest('[data-a]'); const a = t?.dataset.a; if (!A[a] || ui.busy) return; // ocupado gravando: ignora toque repetido
   try { await A[a](t, e); } catch (err) { console.error(err); toast('Algo deu errado. Tente de novo.', true); return; }
   if (!NO_REDRAW.has(a)) render();
 });
+/* ---- teclado do celular: fecha quando a pessoa termina de digitar ---- */
+const digitando = () => document.activeElement?.matches?.('input:not([type=checkbox]):not([type=file]),textarea');
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT' || e.target.id === 'l-pin') return;
+  const unico = e.target.id === 'busca' && document.querySelectorAll('#results [data-a=pick]');
+  e.target.blur(); if (unico && unico.length === 1) unico[0].click(); // só uma pessoa encontrada: já escolhe
+});
+// fechou o teclado pelo botão voltar: solta o campo, senão o teclado reabre no próximo toque
+let alturaVv = window.visualViewport?.height;
+window.visualViewport?.addEventListener('resize', () => { const a = visualViewport.height; if (visualViewport.scale === 1 && a - alturaVv > 120 && digitando()) document.activeElement.blur(); alturaVv = a; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'l-pin') A.unlock(); if (e.key === 'Escape' && ui.modal) { ui.modal = null; render(); } });
 
 const setPath = (path, v) => { const [a, b] = path.split('.'); if (a === 'm') { const m = openMissa(); if (m) m[b] = v; } if (a === 'c') S.config[b] = v; save(); };
