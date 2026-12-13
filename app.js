@@ -167,7 +167,8 @@ const ICON = {
   missa: '<path d="M12 5v14M5 12h14"/>', diz: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6M16 5a3.5 3.5 0 0 1 0 7M18 14c2.2.6 3.5 2.6 3.5 6"/>',
   rel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>', cfg: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
-const header = (title, sub) => `<div class="top"><img class="logo" src="assets/logo.png" alt="Paróquia Nossa Senhora do Rosário de Fátima, Lucas do Rio Verde - MT"></div><div class="band">${sub ? `<div class="sub">${h(sub)}</div>` : ''}<h1>${h(title)}</h1></div>`;
+// no lançamento o logo é mais baixo, para sobrar tela
+const header = (title, sub) => `<div class="top${title === 'Lançar dízimo' ? ' baixo' : ''}"><img class="logo" src="assets/logo.png" alt="Paróquia Nossa Senhora do Rosário de Fátima, Lucas do Rio Verde - MT"></div><div class="band">${sub ? `<div class="sub">${h(sub)}</div>` : ''}<h1>${h(title)}</h1></div>`;
 function nav(cur) {
   const it = [['missa', 'Missa', ICON.missa], ['dizimistas', 'Dizimistas', ICON.diz], ['historico', 'Relatórios', ICON.rel], ['config', 'Ajustes', ICON.cfg]];
   const p = pendentes();

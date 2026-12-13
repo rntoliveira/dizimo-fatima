@@ -3,7 +3,10 @@
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Cabin,"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;font-size:100%;line-height:1.4;-webkit-text-size-adjust:100%}
 #app{max-width:480px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column;background:var(--bg)}
 .top{background:#fff;padding:8px 20px;border-bottom:1px solid #E1E8E2;padding-top:max(8px,env(safe-area-inset-top))}
-.logo{height:44px;width:auto;display:block;align-self:flex-start}
+.logo{height:60px;width:auto;max-width:100%;object-fit:contain;display:block}
+.top.baixo .logo{height:44px}
+.center h1{margin:0;text-align:center}.center p{margin:0}
+.center .logo{height:auto;width:min(86%,300px);aspect-ratio:1122/405;align-self:center;margin-bottom:6px}
 .band{background:var(--g);color:#fff;padding:12px 20px}
 .band h1{line-height:1.25;margin:0;font-family:"Arial Narrow","Roboto Condensed","Cabin Condensed",Cabin,sans-serif;font-stretch:condensed;font-size:22px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
 .band .sub{font-size:0.875rem;color:#BFE0CC;font-weight:600}
