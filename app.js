@@ -223,7 +223,7 @@ function viewMissa() {
   }).join('');
   return shell('missa', 'Missa de hoje', `Dízimos recebidos · ${isoToBr(m.data)}`, `<details${m.data && m.horario && m.recebidoPor.trim() ? '' : ' open'}><summary><span>${isoToBr(m.data)} · ${h(m.horario)}<br><small>Recebido por ${h(m.recebidoPor)}</small></span><span class="alt">Alterar</span></summary><div class="col"><div class="row"><div class="col"><label for="m-data">Data da missa</label><input id="m-data" type="date" value="${h(m.data)}" data-i="m.data"></div><div class="col"><label for="m-hora">Horário</label><input id="m-hora" type="time" value="${h(m.horario)}" data-i="m.horario"></div></div><div class="col"><label for="m-rec">Recebido por</label><input id="m-rec" maxlength="${LIM.recebidoPor}" value="${h(m.recebidoPor)}" data-i="m.recebidoPor"></div></div></details>
     ${stats(t)}<a class="btn go" href="#/novo">+ Lançar dízimo</a><div class="lbl">Lançamentos da missa</div>${list || '<div class="card hint">Nenhum lançamento ainda. Toque em "+ Lançar dízimo" para começar.</div>'}
-    <button class="pri" data-a="finish"${m.lancs.length ? '' : ' disabled'}>Finalizar missa</button><button class="danger" data-a="cancelmissa">Descartar esta missa</button>`);
+    ${m.lancs.length ? '<button class="pri" data-a="finish">Finalizar missa</button>' : '<button class="sec" data-a="semdizimo">Encerrar sem contribuições</button>'}<button class="danger" data-a="cancelmissa">Descartar esta missa</button>`);
 }
 
 /* ---- lançamento ---- */
@@ -312,7 +312,7 @@ function viewHist() {
   const list = S.missas.filter((m) => m.status !== 'aberta').sort((a, b) => (b.data + b.horario).localeCompare(a.data + a.horario));
   const cards = list.map((m) => {
     const t = totals(m.lancs), pend = m.status === 'pendente';
-    return `<div class="card col"><div class="item"><div class="grow"><b>${isoToBr(m.data)} · ${h(m.horario)}</b><small>${t.n} ${t.n === 1 ? 'pagamento' : 'pagamentos'} · ${money(t.total)} · ${h(m.recebidoPor)}</small></div><span class="tag ${pend ? 'warn' : 'ok'}">${pend ? 'Pendente' : 'Enviado'}</span></div>
+    return `<div class="card col"><div class="item"><div class="grow"><b>${isoToBr(m.data)} · ${h(m.horario)}</b><small>${t.n ? `${t.n} ${t.n === 1 ? 'pagamento' : 'pagamentos'} · ${money(t.total)}` : 'Sem contribuições'} · ${h(m.recebidoPor)}</small></div><span class="tag ${pend ? 'warn' : 'ok'}">${pend ? 'Pendente' : 'Enviado'}</span></div>
     <div class="row">${pend ? `<button class="pri sm" data-a="send" data-id="${m.id}"${ui.sending ? ' disabled' : ''}>${ui.sending === m.id ? 'Enviando…' : 'Enviar'}</button>` : ''}<button class="sec" data-a="dl" data-id="${m.id}">Baixar</button><button class="sec" data-a="share" data-id="${m.id}">Compartilhar</button></div>
     ${pend ? '' : `<button class="danger" data-a="purge" data-id="${m.id}">Apagar do aparelho</button>`}</div>`;
   }).join('');
@@ -321,7 +321,7 @@ function viewHist() {
 function viewFim(id) {
   const m = byId(id); if (!m) { location.hash = '#/historico'; return ''; }
   const r = ui.result?.id === m.id ? ui.result : {}, t = totals(m.lancs), ok = m.status === 'enviada', env = ui.sending === m.id;
-  return shell('missa', 'Missa finalizada', `${isoToBr(m.data)} · ${m.horario}`, `${stats(t)}<div class="card col"><b>${env ? 'Enviando o relatório…' : ok ? 'Relatório enviado à secretaria ✓' : 'Relatório guardado, envio pendente'}</b>
+  return shell('missa', 'Missa finalizada', `${isoToBr(m.data)} · ${m.horario}`, `${t.n ? stats(t) : `<div class="card"><b>Nenhuma contribuição nesta missa</b>${m.obs ? `<br><span class="hint">${h(m.obs)}</span>` : ''}</div>`}<div class="card col"><b>${env ? 'Enviando o relatório…' : ok ? 'Relatório enviado à secretaria ✓' : 'Relatório guardado, envio pendente'}</b>
   <span class="${ok || env ? 'hint' : 'err'}">${h(env ? 'Aguarde alguns segundos. O relatório já está salvo no aparelho.' : r.text || (ok ? '' : 'Quando houver internet, toque em Enviar. Você também pode compartilhar o Excel pelo celular.'))}</span></div>
   ${ok || env ? '' : `<button class="pri" data-a="send" data-id="${m.id}">Tentar enviar de novo</button>`}<button class="sec" data-a="share" data-id="${m.id}">Compartilhar o Excel</button><button class="sec" data-a="dl" data-id="${m.id}">Baixar o Excel</button><a class="btn" href="#/missa">Nova missa</a>`);
 }
@@ -391,7 +391,7 @@ async function sendMissa(m) {
   const c = S.config, code = codigoAtual(), url = urlEnvio();
   if (!url || !code) return { ok: false, text: 'Este celular ainda não pediu acesso para enviar. Peça em Ajustes, ou compartilhe o Excel.' };
   if (!/^https:\/\/script\.google\.com\//.test(url)) return { ok: false, text: 'O endereço de envio precisa começar com https://script.google.com/' };
-  const body = { v: 1, code, coletor: c.coletor, filename: fileNameFor(m), xlsx: b64(bytesOf(m)), missa: { id: m.id, data: m.data, horario: m.horario, recebidoPor: m.recebidoPor, demo: isDemo(m), lancs: m.lancs.map((l) => ({ pagId: l.pagId, ...exibe(l), conferir: !!l.conferir, mes: l.mes, ano: l.ano, cents: l.cents, forma: l.forma, pagador: l.pagador || '', obs: l.obs || '' })) } };
+  const body = { v: 1, code, coletor: c.coletor, filename: fileNameFor(m), xlsx: b64(bytesOf(m)), missa: { id: m.id, data: m.data, horario: m.horario, recebidoPor: m.recebidoPor, demo: isDemo(m), vazia: !!m.vazia, obs: m.obs || '', lancs: m.lancs.map((l) => ({ pagId: l.pagId, ...exibe(l), conferir: !!l.conferir, mes: l.mes, ano: l.ano, cents: l.cents, forma: l.forma, pagador: l.pagador || '', obs: l.obs || '' })) } };
   try {
     const j = await api(body, 45000);
     if (j.error === 'codigo' && code === S.config.token) { S.config.acesso = 'recusado'; await save(); drawAcesso(); return { ok: false, text: 'Este celular não está liberado para enviar. O relatório está guardado.' }; }
@@ -460,6 +460,14 @@ const A = {
   },
   cancelmissa() { confirmBox({ title: 'Descartar esta missa?', text: 'Todos os lançamentos desta missa serão apagados.', yes: 'Descartar', no: 'Voltar', run: () => commit(() => { S.missas = S.missas.filter((m) => m.status !== 'aberta'); }) }); },
   delpag(t) { confirmBox({ title: 'Excluir pagamento?', text: 'O pagamento (e todas as suas parcelas) sairá da lista da missa.', yes: 'Excluir', run: () => commit(() => { const m = openMissa(); m.lancs = m.lancs.filter((l) => l.pagId !== t.dataset.id); }) }); },
+  semdizimo() {
+    const m = openMissa(), erro = validateMissa({ ...m, vazia: true }); if (erro) return toast(erro, true);
+    confirmBox({ title: 'Ninguém contribuiu nesta missa?', html: `<p>A secretaria receberá o aviso de que <b>não houve contribuição do dízimo</b> na missa de ${isoToBr(m.data)} às ${h(m.horario)}.</p><label for="vz-obs">Observação (opcional)</label><input id="vz-obs" maxlength="${LIM.obs}"><p class="hint">Depois de encerrar, não dá mais para lançar nesta missa. Se houve dízimo, volte e faça os lançamentos.</p>`, yes: 'Encerrar e avisar', no: 'Voltar', async run() {
+      const obs = val('vz-obs').trim();
+      if (m.lancs.length || !(await commit(() => Object.assign(m, { status: 'pendente', vazia: true, obs, demo: !!S.config.demo, closedAt: new Date().toISOString() })))) return;
+      location.hash = '#/fim/' + m.id; enviar(m);
+    } });
+  },
   finish() {
     const m = openMissa(), erro = validateMissa(m); if (erro) return toast(erro, true);
     const tt = totals(m.lancs);
@@ -599,7 +607,7 @@ const A = {
 };
 const SAMPLE = [['03/404', 'Maria A. Souza', '(65) 99999-0001'], ['05/112', 'José C. Lima', '(65) 99999-0002'], ['02/087', 'Teresa B. Alves', '(65) 99999-0003'], ['07/230', 'Paulo R. Ramos', '(65) 99999-0004'], ['01/015', 'Ana Paula Ferreira', '(65) 99999-0005'], ['04/178', 'Carlos E. Nogueira', '(65) 99999-0006'], ['06/301', 'Helena M. Duarte', '(65) 99999-0007'], ['08/056', 'Antônio J. Barros', '(65) 99999-0008']];
 
-const NO_REDRAW = new Set(['lista', 'avulso', 'setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
+const NO_REDRAW = new Set(['semdizimo', 'lista', 'avulso', 'setup', 'unlock', 'start', 'savel', 'savediz', 'import', 'finish', 'send', 'ping', 'chpin', 'lock', 'modal-yes', 'modal-x', 'modal-no', 'cancelnovo', 'delpag', 'cancelmissa', 'purge', 'deldiz', 'wipe', 'enddemo', 'acesso-ver', 'acesso-pedir', 'qrpng']);
 document.addEventListener('click', async (e) => {
   if (digitando() && !e.target.closest('input,textarea,label')) document.activeElement.blur(); // tocou fora do campo: fecha o teclado
   const t = e.target.closest('[data-a]'); const a = t?.dataset.a; if (!A[a] || ui.busy) return; // ocupado gravando: ignora toque repetido
